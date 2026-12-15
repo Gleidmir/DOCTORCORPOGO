@@ -32,6 +32,7 @@ export const Route = createFileRoute("/login")({
       ? `Agende sua consulta ou procedimento na clínica ${profile.name} online.`
       : "Acesse sua conta para agendar consultas ou gerenciar atendimentos na clínica.";
     const logoUrl = profile?.logoUrl?.trim() || DEFAULT_OG_IMAGE;
+    const imageType = logoUrl.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
 
     return {
       meta: [
@@ -41,11 +42,15 @@ export const Route = createFileRoute("/login")({
         { property: "og:description", content: description },
         { property: "og:image", content: logoUrl },
         { property: "og:image:secure_url", content: logoUrl },
+        { property: "og:image:type", content: imageType },
+        { property: "og:image:width", content: "1200" },
+        { property: "og:image:height", content: "630" },
         { property: "og:type", content: "website" },
         { name: "twitter:card", content: "summary_large_image" },
         { name: "twitter:title", content: title },
         { name: "twitter:description", content: description },
         { name: "twitter:image", content: logoUrl },
+        { name: "twitter:image:alt", content: title },
         { name: "robots", content: "index, follow" },
       ],
       links: [

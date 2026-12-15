@@ -1873,17 +1873,61 @@ function AdminDashboard() {
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Link da Foto / Logotipo da Clínica</label>
-                      <input
-                        type="text"
-                        value={shopLogoUrl}
-                        onChange={(e) => setShopLogoUrl(e.target.value)}
-                        placeholder="Cole o link da foto (ex: https://i.postimg.cc/...)"
-                        className="w-full rounded-xl bg-zinc-950 mt-1.5 px-4 py-3 text-xs text-amber-300 placeholder:text-zinc-600 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.15)] focus:ring-amber-400 focus:outline-none transition-all"
-                      />
-                      <p className="text-[10px] text-zinc-500 leading-relaxed font-semibold mt-1.5">
-                        Cole o link direto da imagem (ex: Postimages, Imgur ou Supabase) para que a foto da clínica apareça no topo do app e na prévia do WhatsApp quando o link de agendamento for enviado!
-                      </p>
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Foto / Logotipo da Clínica</label>
+                      <div className="space-y-2 mt-1.5">
+                        <div className="flex items-center gap-2">
+                          <label className="flex-1 rounded-xl bg-zinc-950 border-2 border-dashed border-amber-500/30 px-4 py-3 text-center cursor-pointer hover:border-amber-500 hover:bg-zinc-900/50 transition-all">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                if (!file) return;
+                                if (!file.type.startsWith("image/")) {
+                                  toast.error("Por favor, selecione uma imagem válida.");
+                                  return;
+                                }
+                                if (file.size > 5 * 1024 * 1024) {
+                                  toast.error("A imagem deve ter no máximo 5MB.");
+                                  return;
+                                }
+                                toast.loading("Enviando imagem...");
+                                try {
+                                  const localUser = getCurrentUser();
+                                  const sessionUser = isSupabaseConfigured ? (await supabase.auth.getSession()).data.session?.user?.email : null;
+                                  const tenantEmail = sessionUser || localUser?.email || "default";
+                                  const publicUrl = await uploadLogoToSupabase(URL.createObjectURL(file), tenantEmail);
+                                  if (publicUrl) {
+                                    setShopLogoUrl(publicUrl);
+                                    toast.success("Imagem enviada com sucesso!");
+                                  } else {
+                                    toast.error("Falha no upload. Tente colar o link manualmente.");
+                                  }
+                                } catch (err) {
+                                  console.error(err);
+                                  toast.error("Erro ao enviar imagem.");
+                                }
+                              }}
+                            />
+                            <div className="flex flex-col items-center gap-1">
+                              <Upload className="h-5 w-5 text-amber-400" />
+                              <span className="text-xs font-bold text-amber-400">Clique ou arraste para enviar</span>
+                              <span className="text-[9px] text-zinc-500">PNG, JPG até 5MB</span>
+                            </div>
+                          </label>
+                        </div>
+                        <input
+                          type="text"
+                          value={shopLogoUrl}
+                          onChange={(e) => setShopLogoUrl(e.target.value)}
+                          placeholder="Ou cole o link direto da imagem (ex: https://i.postimg.cc/...)"
+                          className="w-full rounded-xl bg-zinc-950 px-4 py-3 text-xs text-amber-300 placeholder:text-zinc-600 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.15)] focus:ring-amber-400 focus:outline-none transition-all"
+                        />
+                        <p className="text-[10px] text-zinc-500 leading-relaxed font-semibold">
+                          A imagem será usada no topo do app e na prévia do WhatsApp quando o link de agendamento for enviado!
+                        </p>
+                      </div>
                     </div>
 
                     <button

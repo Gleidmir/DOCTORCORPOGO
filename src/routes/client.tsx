@@ -71,6 +71,7 @@ export const Route = createFileRoute("/client")({
       ? `Agende seu horário na clínica ${profile.name} online de forma rápida e prática!`
       : "DoctorCorpo GO — Sistema de agendamento online fácil e prático.";
     const logoUrl = profile?.logoUrl?.trim() || DEFAULT_OG_IMAGE;
+    const imageType = logoUrl.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
 
     return {
       meta: [
@@ -80,11 +81,15 @@ export const Route = createFileRoute("/client")({
         { property: "og:description", content: description },
         { property: "og:image", content: logoUrl },
         { property: "og:image:secure_url", content: logoUrl },
+        { property: "og:image:type", content: imageType },
+        { property: "og:image:width", content: "1200" },
+        { property: "og:image:height", content: "630" },
         { property: "og:type", content: "website" },
         { name: "twitter:card", content: "summary_large_image" },
         { name: "twitter:title", content: title },
         { name: "twitter:description", content: description },
         { name: "twitter:image", content: logoUrl },
+        { name: "twitter:image:alt", content: title },
       ],
       links: profile?.logoUrl ? [
         { rel: "icon", href: logoUrl },

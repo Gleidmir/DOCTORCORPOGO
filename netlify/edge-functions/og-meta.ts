@@ -12,7 +12,6 @@ export default async (request: Request, context: Context) => {
   try {
     const response = await context.next();
     
-    // Processa apenas respostas HTML 200 OK
     const contentType = response.headers.get("content-type") || "";
     if (response.status !== 200 || !contentType.includes("text/html")) {
       return response;
@@ -35,7 +34,8 @@ export default async (request: Request, context: Context) => {
     let shopLogo = "";
 
     try {
-      const supabaseEndpoint = `${SUPABASE_URL}/rest/v1/barber_shops?select=name,logo_url,tenant_id&or=(tenant_id.eq.${encodeURIComponent(cleanTenant)},tenant_id.like.${encodeURIComponent(cleanTenant)}%40%25)&limit=1`;
+      const encodedTenant = encodeURIComponent(cleanTenant);
+      const supabaseEndpoint = `${SUPABASE_URL}/rest/v1/barber_shops?select=name,logo_url,tenant_id&or=(tenant_id.eq.${encodedTenant},tenant_id.like.${encodedTenant}@*)&limit=1`;
       const res = await fetch(supabaseEndpoint, {
         headers: {
           apikey: SUPABASE_ANON_KEY,
@@ -49,13 +49,17 @@ export default async (request: Request, context: Context) => {
           shopName = data[0].name || "";
           shopLogo = (data[0].logo_url || "").trim();
         }
+      } else {
+        console.error("Supabase query failed:", res.status, await res.text());
       }
     } catch (e) {
       console.error("Edge function fetch error:", e);
     }
 
-    const finalTitle = shopName ? shopName : "Painel do Cliente - DoctorCorpo GO";
-    const finalDescription = "Agendamento Online";
+    const finalTitle = shopName ? `${shopName} — Agendamento Online` : "Painel do Cliente - DoctorCorpo GO";
+    const finalDescription = shopName 
+      ? `Agende seu horário na clínica ${shopName} online de forma rápida e prática!`
+      : "DoctorCorpo GO — Sistema de agendamento online fácil e prático.";
     const finalImage = shopLogo || DEFAULT_OG_IMAGE;
     const imageType = finalImage.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
 
@@ -71,11 +75,14 @@ export default async (request: Request, context: Context) => {
       <meta property="og:image" content="${finalImage}" />
       <meta property="og:image:secure_url" content="${finalImage}" />
       <meta property="og:image:type" content="${imageType}" />
+      <meta property="og:image:width" content="1200" />
+      <meta property="og:image:height" content="630" />
       <meta property="og:type" content="website" />
       <meta name="twitter:card" content="summary_large_image" />
       <meta name="twitter:title" content="${finalTitle}" />
       <meta name="twitter:description" content="${finalDescription}" />
       <meta name="twitter:image" content="${finalImage}" />
+      <meta name="twitter:image:alt" content="${finalTitle}" />
     `;
 
     html = html.replace("</head>", `${metaTagsToInject}\n</head>`);

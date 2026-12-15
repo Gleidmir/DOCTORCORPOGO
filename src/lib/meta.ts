@@ -1,6 +1,6 @@
 import type { BarberShopProfile } from "./db";
 
-export const DEFAULT_OG_IMAGE = "https://doctorcorpogo.netlify.app/og_image.png?v=5";
+export const DEFAULT_OG_IMAGE = "https://doctorcorpogo.netlify.app/og_image.png?v=6";
 export const DEFAULT_SITE_TITLE = "DOCTORCORPO GO";
 export const DEFAULT_DESCRIPTION =
   "DoctorCorpo GO — Seu horário, seu procedimento, você no controle. Sistema de agendamento online fácil e prático para clínicas de estética e odontologia.";
@@ -42,11 +42,16 @@ export const updatePageMeta = (profile: BarberShopProfile | null) => {
   setMeta("property", "og:description", description);
   setMeta("property", "og:image", logoUrl);
   setMeta("property", "og:image:secure_url", logoUrl);
+  setMeta("property", "og:image:type", logoUrl.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg");
+  setMeta("property", "og:image:width", "1200");
+  setMeta("property", "og:image:height", "630");
+  setMeta("property", "og:type", "website");
 
   setMeta("name", "twitter:card", "summary_large_image");
   setMeta("name", "twitter:title", title);
   setMeta("name", "twitter:description", description);
   setMeta("name", "twitter:image", logoUrl);
+  setMeta("name", "twitter:image:alt", title);
 
   if (profile?.logoUrl) {
     setLink("icon", logoUrl);
