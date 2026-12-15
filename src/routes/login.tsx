@@ -34,7 +34,11 @@ export const Route = createFileRoute("/login")({
       ? `Agende sua consulta ou procedimento na clínica ${profile.name} online.`
       : "Acesse sua conta para agendar consultas ou gerenciar atendimentos na clínica.";
     const logoUrl = profile?.logoUrl?.trim() || DEFAULT_OG_IMAGE;
-    const imageType = logoUrl.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+    // Espelho otimizado no próprio site (44KB) para a prévia carregar na hora
+    const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
+    const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/") ? `/clinics/${tenantPrefix}.webp` : null;
+    const finalImage = mirrorUrl || logoUrl;
+    const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp") ? "image/webp" : finalImage.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
 
     return {
       meta: [
@@ -42,8 +46,8 @@ export const Route = createFileRoute("/login")({
         { name: "description", content: description },
         { property: "og:title", content: title },
         { property: "og:description", content: description },
-        { property: "og:image", content: logoUrl },
-        { property: "og:image:secure_url", content: logoUrl },
+        { property: "og:image", content: finalImage },
+        { property: "og:image:secure_url", content: finalImage },
         { property: "og:image:type", content: imageType },
         { property: "og:image:width", content: "1200" },
         { property: "og:image:height", content: "630" },
@@ -51,7 +55,7 @@ export const Route = createFileRoute("/login")({
         { name: "twitter:card", content: "summary_large_image" },
         { name: "twitter:title", content: title },
         { name: "twitter:description", content: description },
-        { name: "twitter:image", content: logoUrl },
+        { name: "twitter:image", content: finalImage },
         { name: "twitter:image:alt", content: title },
         { name: "robots", content: "index, follow" },
       ],
@@ -62,6 +66,7 @@ export const Route = createFileRoute("/login")({
           href: profile ? `/manifest.webmanifest?t=${encodeURIComponent(profile.tenantId)}` : "/manifest.json",
         },
         ...(profile?.logoUrl ? [
+          { rel: "preload", as: "image", href: mirrorUrl || logoUrl, fetchPriority: "high" },
           { rel: "icon", href: logoUrl },
           { rel: "apple-touch-icon", href: logoUrl }
         ] : [])
@@ -77,10 +82,12 @@ function LoginPage() {
   // o formulário de admin nunca aparece para o cliente, nem por um instante (SSR incluso).
   const routeSearch = Route.useSearch() as { t?: string; admin?: string; role?: string };
   const isAdminOverrideRoute = routeSearch.admin === "true" || routeSearch.role === "admin";
+  // Perfil vindo do loader (SSR): foto e nome da clínica desde o primeiro paint — sem flash do logo padrão.
+  const loaderData = Route.useLoaderData() as { profile: any } | undefined;
   const [activeTab, setActiveTab] = useState<"client" | "admin">(routeSearch.t && !isAdminOverrideRoute ? "client" : "admin");
   const [loading, setLoading] = useState(false);
   const [isClientOnly, setIsClientOnly] = useState(!!routeSearch.t && !isAdminOverrideRoute);
-  const [shopProfile, setShopProfile] = useState<any>(null);
+  const [shopProfile, setShopProfile] = useState<any>(loaderData?.profile || null);
   const [isAdminOverride, setIsAdminOverride] = useState(false);
 
   // Client form state
