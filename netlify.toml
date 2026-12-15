@@ -6,6 +6,10 @@
   function = "og-meta"
   path = "/client*"
 
+[[edge_functions]]
+  function = "clinic-manifest"
+  path = "/manifest.webmanifest"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

@@ -11,14 +11,16 @@ import { updatePageMeta, DEFAULT_OG_IMAGE } from "../lib/meta";
 export const Route = createFileRoute("/login")({
   validateSearch: (search: Record<string, unknown>) => {
     return {
-      t: (search.t as string) || (search.barberia as string) || (search.clinica as string) || "",
-      admin: search.admin ? String(search.admin) : "",
-      role: search.role ? String(search.role) : "",
+      t: (search.t as string) || (search.barberia as string) || (search.clinica as string) || undefined,
+      admin: search.admin ? String(search.admin) : undefined,
+      role: search.role ? String(search.role) : undefined,
     };
   },
   loader: async (ctx) => {
-    const search = ctx?.search as Record<string, string | undefined> | undefined;
-    const tenant = search?.t || "";
+    // LoaderFnContext não tem `search` — os params vêm em `location.search`.
+    const loc = (ctx as any)?.location;
+    const search = (loc?.search ?? {}) as Record<string, unknown>;
+    const tenant = (search.t as string) || (search.barberia as string) || (search.clinica as string) || "";
     if (tenant) {
       const profile = await getBarberShopProfile(tenant);
       return { profile };
@@ -55,6 +57,10 @@ export const Route = createFileRoute("/login")({
       ],
       links: [
         { rel: "canonical", href: "https://doctorcorpogo.netlify.app/login" },
+        {
+          rel: "manifest",
+          href: profile ? `/manifest.webmanifest?t=${encodeURIComponent(profile.tenantId)}` : "/manifest.json",
+        },
         ...(profile?.logoUrl ? [
           { rel: "icon", href: logoUrl },
           { rel: "apple-touch-icon", href: logoUrl }
@@ -67,9 +73,13 @@ export const Route = createFileRoute("/login")({
 
 function LoginPage() {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<"client" | "admin">("admin");
+  // Fluxo do cliente (link da clínica / app instalado): nasce JÁ como cliente —
+  // o formulário de admin nunca aparece para o cliente, nem por um instante (SSR incluso).
+  const routeSearch = Route.useSearch() as { t?: string; admin?: string; role?: string };
+  const isAdminOverrideRoute = routeSearch.admin === "true" || routeSearch.role === "admin";
+  const [activeTab, setActiveTab] = useState<"client" | "admin">(routeSearch.t && !isAdminOverrideRoute ? "client" : "admin");
   const [loading, setLoading] = useState(false);
-  const [isClientOnly, setIsClientOnly] = useState(false);
+  const [isClientOnly, setIsClientOnly] = useState(!!routeSearch.t && !isAdminOverrideRoute);
   const [shopProfile, setShopProfile] = useState<any>(null);
   const [isAdminOverride, setIsAdminOverride] = useState(false);
 
@@ -107,6 +117,10 @@ function LoginPage() {
           setActiveTab("admin");
           const storedTenant = window.localStorage.getItem("mbg_client_tenant");
           if (storedTenant) {
+            // App instalado/fluxo de cliente: mantém SOMENTE o login de cliente.
+            // (O dono da clínica acessa o admin via /login?admin=true)
+            setIsClientOnly(true);
+            setActiveTab("client");
             getBarberShopProfile(storedTenant).then((prof) => {
               setShopProfile(prof);
               updatePageMeta(prof);
@@ -251,9 +265,14 @@ function LoginPage() {
             {shopProfile?.logoUrl ? (
               <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-amber-500 mb-3 flex items-center justify-center bg-zinc-900 shadow-xl shrink-0">
                 <img
-                  src={shopProfile.logoUrl}
+                  src={`/clinics/${String(shopProfile.tenantId || "").split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "")}.webp`}
                   alt={shopProfile.name}
                   className="w-full h-full object-cover"
+                  onError={(e) => {
+                    if ((e.currentTarget as HTMLImageElement).src !== shopProfile.logoUrl) {
+                      (e.currentTarget as HTMLImageElement).src = shopProfile.logoUrl;
+                    }
+                  }}
                 />
               </div>
             ) : (
@@ -284,7 +303,7 @@ function LoginPage() {
             </div>
           )}
 
-          {activeTab === "client" ? (
+          {activeTab === "client" || isClientOnly ? (
             /* CLIENT FORM */
             <form onSubmit={handleClientSubmit} className="space-y-4">
               <div>

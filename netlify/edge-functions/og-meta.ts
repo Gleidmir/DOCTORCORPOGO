@@ -32,6 +32,7 @@ export default async (request: Request, context: Context) => {
     const cleanTenant = tenantParam.trim();
     let shopName = "";
     let shopLogo = "";
+    let canonicalTenant = cleanTenant;
 
     try {
       const encodedTenant = encodeURIComponent(cleanTenant);
@@ -48,6 +49,7 @@ export default async (request: Request, context: Context) => {
         if (Array.isArray(data) && data.length > 0) {
           shopName = data[0].name || "";
           shopLogo = (data[0].logo_url || "").trim();
+          canonicalTenant = data[0].tenant_id || cleanTenant;
         }
       } else {
         console.error("Supabase query failed:", res.status, await res.text());
@@ -60,13 +62,34 @@ export default async (request: Request, context: Context) => {
     const finalDescription = shopName 
       ? `Agende seu horário na clínica ${shopName} online de forma rápida e prática!`
       : "DoctorCorpo GO — Sistema de agendamento online fácil e prático.";
-    const finalImage = shopLogo || DEFAULT_OG_IMAGE;
-    const imageType = finalImage.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+    let finalImage = shopLogo || DEFAULT_OG_IMAGE;
+
+    // Prioriza a versão otimizada (~44KB) espelhada no site: o WhatsApp baixa em
+    // milissegundos em vez de esperar o arquivo externo pesado (1,7MB+).
+    const tenantPrefix = canonicalTenant.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (tenantPrefix && shopLogo && !shopLogo.includes("/clinics/")) {
+      try {
+        const mirror = `${url.origin}/clinics/${tenantPrefix}.webp`;
+        const head = await fetch(mirror, { method: "HEAD" });
+        if (head.ok) {
+          finalImage = mirror;
+        }
+      } catch (e) {}
+    }
+    const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp")
+      ? "image/webp"
+      : finalImage.toLowerCase().split("?")[0].endsWith(".png")
+        ? "image/png"
+        : "image/jpeg";
 
     const bulletproofMetaRegex = /<meta\s+[^>]*?(?:property="og:[^"]*"|name="og:[^"]*"|name="twitter:[^"]*"|property="twitter:[^"]*"|name="description")[^>]*?\/?>/gi;
     html = html
       .replace(/<title>.*?<\/title>/gi, "")
       .replace(bulletproofMetaRegex, "");
+
+    const isMirror = finalImage.includes("/clinics/");
+    const ogImageWidth = isMirror ? "512" : "1200";
+    const ogImageHeight = isMirror ? "512" : "630";
 
     const metaTagsToInject = `
       <title>${finalTitle}</title>
@@ -75,8 +98,8 @@ export default async (request: Request, context: Context) => {
       <meta property="og:image" content="${finalImage}" />
       <meta property="og:image:secure_url" content="${finalImage}" />
       <meta property="og:image:type" content="${imageType}" />
-      <meta property="og:image:width" content="1200" />
-      <meta property="og:image:height" content="630" />
+      <meta property="og:image:width" content="${ogImageWidth}" />
+      <meta property="og:image:height" content="${ogImageHeight}" />
       <meta property="og:type" content="website" />
       <meta name="twitter:card" content="summary_large_image" />
       <meta name="twitter:title" content="${finalTitle}" />

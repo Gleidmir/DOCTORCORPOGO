@@ -105,10 +105,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         rel: "stylesheet",
         href: appCss,
       },
-      {
-        rel: "manifest",
-        href: "/manifest.json",
-      },
+      // Manifest é injetado pelas rotas /client e /login com a identidade da clínica
+      // (nome + foto como ícone). A landing/admin não são instaláveis.
       {
         rel: "icon",
         type: "image/png",

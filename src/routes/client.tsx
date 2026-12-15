@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import {
   ChevronRight,
@@ -51,13 +51,15 @@ function WhatsAppIcon({ className }: { className?: string }) {
 export const Route = createFileRoute("/client")({
   validateSearch: (search: Record<string, unknown>) => {
     return {
-      t: (search.t as string) || (search.barberia as string) || (search.clinica as string) || "",
-      v: search.v ? String(search.v) : "",
+      t: (search.t as string) || (search.barberia as string) || (search.clinica as string) || undefined,
+      v: search.v ? String(search.v) : undefined,
     };
   },
   loader: async (ctx) => {
-    const search = ctx?.search as Record<string, string | undefined> | undefined;
-    const tenant = search?.t || "";
+    // LoaderFnContext não tem `search` — os params vêm em `location.search`.
+    const loc = (ctx as any)?.location;
+    const search = (loc?.search ?? {}) as Record<string, unknown>;
+    const tenant = (search.t as string) || (search.barberia as string) || (search.clinica as string) || "";
     if (tenant) {
       const profile = await getBarberShopProfile(tenant);
       return { profile };
@@ -72,6 +74,12 @@ export const Route = createFileRoute("/client")({
       : "DoctorCorpo GO — Sistema de agendamento online fácil e prático.";
     const logoUrl = profile?.logoUrl?.trim() || DEFAULT_OG_IMAGE;
     const imageType = logoUrl.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+    // Versão otimizada espelhada no próprio site (public/clinics/<prefixo>.webp), se existir:
+    // carrega instantâneo em vez do arquivo externo pesado.
+    const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
+    const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/")
+      ? `/clinics/${tenantPrefix}.webp`
+      : null;
 
     return {
       meta: [
@@ -92,8 +100,12 @@ export const Route = createFileRoute("/client")({
         { name: "twitter:image:alt", content: title },
       ],
       links: [
+        {
+          rel: "manifest",
+          href: profile ? `/manifest.webmanifest?t=${encodeURIComponent(profile.tenantId)}` : "/manifest.json",
+        },
         ...(profile?.logoUrl ? [
-          { rel: "preload", as: "image", href: logoUrl, fetchPriority: "high" },
+          { rel: "preload", as: "image", href: mirrorUrl || logoUrl, fetchPriority: "high" },
           { rel: "icon", href: logoUrl },
           { rel: "apple-touch-icon", href: logoUrl },
         ] : []),
@@ -118,7 +130,19 @@ function ClientDashboard() {
 
   const [session, setSession] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<"book" | "my-appointments">("book");
-  const [shopProfile, setShopProfile] = useState<BarberShopProfile | null>(initialProfile);
+  // Foto da clínica instantânea: usa o perfil em cache (localStorage) já no primeiro render,
+  // sem esperar o fetch — nada de flash do logo padrão.
+  const [shopProfile, setShopProfile] = useState<BarberShopProfile | null>(() => {
+    if (initialProfile) return initialProfile;
+    if (typeof window !== "undefined") {
+      try {
+        const t = new URLSearchParams(window.location.search).get("t") || window.localStorage.getItem("mbg_client_tenant");
+        const cached = t ? window.localStorage.getItem(`mbg_profile_${t}`) : null;
+        if (cached) return JSON.parse(cached) as BarberShopProfile;
+      } catch (e) {}
+    }
+    return null;
+  });
   const [subCheck, setSubCheck] = useState<SubscriptionCheck | null>(null);
   const [profileLoaded, setProfileLoaded] = useState(!!initialProfile);
 
@@ -187,7 +211,7 @@ function ClientDashboard() {
   };
   const tenant = getTenantParam();
 
-  if (!profileLoaded || (!session && tenant)) {
+  if ((!profileLoaded && !shopProfile) || (!session && tenant)) {
     return (
       <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-white">
         <LoaderComponent />
@@ -370,89 +394,87 @@ function ClientDashboard() {
   );
 }
 
-// Circular logo component for rendering either custom clinic logo or default logo
-// Optimized with preload, localStorage cache, and blur placeholder
+// Circular logo component for rendering either custom clinic logo or default logo.
+// A foto da clínica é renderizada IMEDIATAMENTE (sem placeholder/loading gate):
+// prefere a versão otimizada espelhada no site (/clinics/<prefixo>.webp, ~44KB)
+// e cai para a URL cadastrada se o espelho não existir. Em segundo plano, salva
+// uma miniatura base64 no localStorage para aberturas seguintes serem instantâneas.
 function ShopCircleLogo({ profile, className = "w-12 h-12" }: { profile: BarberShopProfile | null; className?: string }) {
-  if (profile?.logoUrl) {
-    const cacheKey = `logo_cache_${profile.tenantId}`;
-    const [imgSrc, setImgSrc] = useState<string>(profile.logoUrl);
-    const [isLoading, setIsLoading] = useState(true);
-    const [hasError, setHasError] = useState(false);
+  const logoUrl = profile?.logoUrl?.trim() || "";
+  const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
+  const mirrorUrl = tenantPrefix && logoUrl && !logoUrl.includes("/clinics/") ? `/clinics/${tenantPrefix}.webp` : "";
+  const preferredSrc = mirrorUrl || logoUrl;
 
-    useEffect(() => {
-      // Try to load from localStorage cache first (instant)
-      if (typeof window !== "undefined") {
-        const cached = window.localStorage.getItem(cacheKey);
-        if (cached) {
-          try {
-            const { dataUrl, timestamp } = JSON.parse(cached);
-            // Cache válido por 7 dias
-            if (Date.now() - timestamp < 7 * 24 * 60 * 60 * 1000) {
-              setImgSrc(dataUrl);
-              setIsLoading(false);
-              return;
-            }
-          } catch (e) {
-            // Cache inválido, ignora
-          }
+  const [imgSrc, setImgSrc] = useState<string>(preferredSrc);
+  const [hasError, setHasError] = useState(false);
+  const triedFallbackRef = useRef(false);
+
+  // Sincroniza quando o perfil fica disponível (SSR -> cliente)
+  useEffect(() => {
+    setImgSrc(preferredSrc);
+    setHasError(false);
+    triedFallbackRef.current = false;
+  }, [preferredSrc]);
+
+  // Cache local (miniatura base64) só para acelerar aberturas futuras — nunca bloqueia a foto atual
+  useEffect(() => {
+    if (!logoUrl || typeof window === "undefined") return;
+    const cacheKey = `logo_cache_${profile?.tenantId}`;
+    try {
+      const cached = window.localStorage.getItem(cacheKey);
+      if (cached) {
+        const { dataUrl, timestamp } = JSON.parse(cached);
+        if (dataUrl && Date.now() - timestamp < 7 * 24 * 60 * 60 * 1000) {
+          setImgSrc(dataUrl);
+          return;
         }
       }
-
-      // Preload e converte para base64 para cache local
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
+    } catch (e) {}
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
         const canvas = document.createElement("canvas");
         canvas.width = 64;
         canvas.height = 64;
         const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, 64, 64);
-          const dataUrl = canvas.toDataURL("image/webp", 0.8);
-          // Salva no localStorage
-          if (typeof window !== "undefined") {
-            window.localStorage.setItem(cacheKey, JSON.stringify({
-              dataUrl,
-              timestamp: Date.now()
-            }));
-          }
-          setImgSrc(dataUrl);
-        }
-        setIsLoading(false);
-      };
-      img.onerror = () => {
-        setHasError(true);
-        setIsLoading(false);
-      };
-      img.src = profile.logoUrl;
-    }, [profile.logoUrl, profile.tenantId, cacheKey]);
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, 64, 64);
+        const dataUrl = canvas.toDataURL("image/webp", 0.8);
+        window.localStorage.setItem(cacheKey, JSON.stringify({ dataUrl, timestamp: Date.now() }));
+        setImgSrc(dataUrl);
+      } catch (e) {
+        // CORS bloqueou o canvas — mantém a foto original exibida, sem erro visual
+      }
+    };
+    img.onerror = () => {};
+    img.src = logoUrl;
+  }, [logoUrl, profile?.tenantId]);
 
-    if (isLoading) {
-      return (
-        <div className={`relative flex items-center justify-center shrink-0 ${className}`}>
-          <div className="w-full h-full rounded-full bg-gradient-to-br from-zinc-800 to-zinc-900 animate-pulse border-2 border-amber-500/30" />
-        </div>
-      );
-    }
-
-    if (hasError) {
-      return <BarberGoLogo className={className} animate={false} />;
-    }
-
-    return (
-      <div className={`relative flex items-center justify-center shrink-0 ${className}`}>
-        <img
-          src={imgSrc}
-          alt={profile.name}
-          className="w-full h-full rounded-full object-cover border-2 border-amber-500 shadow-lg"
-          loading="eager"
-          fetchPriority="high"
-          decoding="async"
-        />
-      </div>
-    );
+  if (!logoUrl || hasError) {
+    return <BarberGoLogo className={className} animate={false} />;
   }
-  return <BarberGoLogo className={className} animate={false} />;
+
+  return (
+    <div className={`relative flex items-center justify-center shrink-0 ${className}`}>
+      <img
+        src={imgSrc}
+        alt={profile?.name || "Clínica"}
+        className="w-full h-full rounded-full object-cover border-2 border-amber-500 shadow-lg bg-zinc-900"
+        loading="eager"
+        fetchPriority="high"
+        decoding="async"
+        onError={() => {
+          if (!triedFallbackRef.current && mirrorUrl && imgSrc === mirrorUrl) {
+            triedFallbackRef.current = true;
+            setImgSrc(logoUrl);
+          } else {
+            setHasError(true);
+          }
+        }}
+      />
+    </div>
+  );
 }
 
 function LoaderComponent() {
