@@ -1892,28 +1892,61 @@ function AdminDashboard() {
                                   toast.error("A imagem deve ter no máximo 5MB.");
                                   return;
                                 }
-                                toast.loading("Enviando imagem...");
+                                toast.loading("Processando e enviando imagem...");
                                 try {
+                                  // Redimensiona e comprime a imagem antes do upload (máx 400x400, 80% qualidade)
+                                  const optimizedBlob = await new Promise<Blob>((resolve, reject) => {
+                                    const img = new Image();
+                                    img.onload = () => {
+                                      const canvas = document.createElement("canvas");
+                                      const maxSize = 400;
+                                      let { width, height } = img;
+                                      if (width > height) {
+                                        if (width > maxSize) {
+                                          height = (height * maxSize) / width;
+                                          width = maxSize;
+                                        }
+                                      } else {
+                                        if (height > maxSize) {
+                                          width = (width * maxSize) / height;
+                                          height = maxSize;
+                                        }
+                                      }
+                                      canvas.width = width;
+                                      canvas.height = height;
+                                      const ctx = canvas.getContext("2d");
+                                      if (!ctx) return reject(new Error("Canvas context failed"));
+                                      ctx.drawImage(img, 0, 0, width, height);
+                                      canvas.toBlob(
+                                        (blob) => blob ? resolve(blob) : reject(new Error("Compression failed")),
+                                        "image/webp",
+                                        0.8
+                                      );
+                                    };
+                                    img.onerror = () => reject(new Error("Image load failed"));
+                                    img.src = URL.createObjectURL(file);
+                                  });
+
                                   const localUser = getCurrentUser();
                                   const sessionUser = isSupabaseConfigured ? (await supabase.auth.getSession()).data.session?.user?.email : null;
                                   const tenantEmail = sessionUser || localUser?.email || "default";
-                                  const publicUrl = await uploadLogoToSupabase(URL.createObjectURL(file), tenantEmail);
+                                  const publicUrl = await uploadLogoToSupabase(URL.createObjectURL(optimizedBlob), tenantEmail);
                                   if (publicUrl) {
                                     setShopLogoUrl(publicUrl);
-                                    toast.success("Imagem enviada com sucesso!");
+                                    toast.success("Imagem enviada e otimizada com sucesso!");
                                   } else {
                                     toast.error("Falha no upload. Tente colar o link manualmente.");
                                   }
                                 } catch (err) {
                                   console.error(err);
-                                  toast.error("Erro ao enviar imagem.");
+                                  toast.error("Erro ao processar/enviar imagem.");
                                 }
                               }}
                             />
                             <div className="flex flex-col items-center gap-1">
                               <Upload className="h-5 w-5 text-amber-400" />
                               <span className="text-xs font-bold text-amber-400">Clique ou arraste para enviar</span>
-                              <span className="text-[9px] text-zinc-500">PNG, JPG até 5MB</span>
+                              <span className="text-[9px] text-zinc-500">Auto-redimensiona para 400px (WebP 80%)</span>
                             </div>
                           </label>
                         </div>

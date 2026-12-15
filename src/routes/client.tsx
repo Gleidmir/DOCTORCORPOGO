@@ -91,10 +91,13 @@ export const Route = createFileRoute("/client")({
         { name: "twitter:image", content: logoUrl },
         { name: "twitter:image:alt", content: title },
       ],
-      links: profile?.logoUrl ? [
-        { rel: "icon", href: logoUrl },
-        { rel: "apple-touch-icon", href: logoUrl },
-      ] : [],
+      links: [
+        ...(profile?.logoUrl ? [
+          { rel: "preload", as: "image", href: logoUrl, fetchPriority: "high" },
+          { rel: "icon", href: logoUrl },
+          { rel: "apple-touch-icon", href: logoUrl },
+        ] : []),
+      ],
     };
   },
   component: ClientDashboard,
@@ -239,15 +242,7 @@ function ClientDashboard() {
         <header className="border-b border-zinc-900/60 bg-zinc-950/80 backdrop-blur-md sticky top-0 z-40 pt-[calc(28px+env(safe-area-inset-top,0px))] sm:pt-3 pb-3">
           <div className="mx-auto max-w-lg flex items-center justify-between px-4">
             <div className="flex items-center gap-2.5">
-              {shopProfile?.logoUrl ? (
-                <img
-                  src={shopProfile.logoUrl}
-                  alt={shopProfile.name}
-                  className="w-8 h-8 rounded-full object-cover border border-amber-500/50 shadow-sm"
-                />
-              ) : (
-                <BarberGoLogo className="w-8 h-8" />
-              )}
+              <ShopCircleLogo profile={shopProfile} className="w-8 h-8" />
               <span className="text-sm font-extrabold tracking-tight">
                 {shopProfile ? shopProfile.name : "DoctorCorpo GO"}
               </span>
@@ -303,15 +298,7 @@ function ClientDashboard() {
       <header className="border-b border-zinc-900/60 bg-zinc-950/80 backdrop-blur-md sticky top-0 z-40 pt-[calc(28px+env(safe-area-inset-top,0px))] sm:pt-3 pb-3">
         <div className="mx-auto max-w-lg flex items-center justify-between px-4">
           <div className="flex items-center gap-2.5">
-            {shopProfile?.logoUrl ? (
-              <img
-                src={shopProfile.logoUrl}
-                alt={shopProfile.name}
-                className="w-8 h-8 rounded-full object-cover border border-amber-500/50 shadow-sm"
-              />
-            ) : (
-              <BarberGoLogo className="w-8 h-8" />
-            )}
+            <ShopCircleLogo profile={shopProfile} className="w-8 h-8" />
             <span className="text-sm font-extrabold tracking-tight">
               {shopProfile ? shopProfile.name : (
                 <>DoctorCorpo <span className="text-amber-500">GO</span></>
@@ -384,14 +371,83 @@ function ClientDashboard() {
 }
 
 // Circular logo component for rendering either custom clinic logo or default logo
+// Optimized with preload, localStorage cache, and blur placeholder
 function ShopCircleLogo({ profile, className = "w-12 h-12" }: { profile: BarberShopProfile | null; className?: string }) {
   if (profile?.logoUrl) {
+    const cacheKey = `logo_cache_${profile.tenantId}`;
+    const [imgSrc, setImgSrc] = useState<string>(profile.logoUrl);
+    const [isLoading, setIsLoading] = useState(true);
+    const [hasError, setHasError] = useState(false);
+
+    useEffect(() => {
+      // Try to load from localStorage cache first (instant)
+      if (typeof window !== "undefined") {
+        const cached = window.localStorage.getItem(cacheKey);
+        if (cached) {
+          try {
+            const { dataUrl, timestamp } = JSON.parse(cached);
+            // Cache válido por 7 dias
+            if (Date.now() - timestamp < 7 * 24 * 60 * 60 * 1000) {
+              setImgSrc(dataUrl);
+              setIsLoading(false);
+              return;
+            }
+          } catch (e) {
+            // Cache inválido, ignora
+          }
+        }
+      }
+
+      // Preload e converte para base64 para cache local
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 64;
+        canvas.height = 64;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, 64, 64);
+          const dataUrl = canvas.toDataURL("image/webp", 0.8);
+          // Salva no localStorage
+          if (typeof window !== "undefined") {
+            window.localStorage.setItem(cacheKey, JSON.stringify({
+              dataUrl,
+              timestamp: Date.now()
+            }));
+          }
+          setImgSrc(dataUrl);
+        }
+        setIsLoading(false);
+      };
+      img.onerror = () => {
+        setHasError(true);
+        setIsLoading(false);
+      };
+      img.src = profile.logoUrl;
+    }, [profile.logoUrl, profile.tenantId, cacheKey]);
+
+    if (isLoading) {
+      return (
+        <div className={`relative flex items-center justify-center shrink-0 ${className}`}>
+          <div className="w-full h-full rounded-full bg-gradient-to-br from-zinc-800 to-zinc-900 animate-pulse border-2 border-amber-500/30" />
+        </div>
+      );
+    }
+
+    if (hasError) {
+      return <BarberGoLogo className={className} animate={false} />;
+    }
+
     return (
       <div className={`relative flex items-center justify-center shrink-0 ${className}`}>
         <img
-          src={profile.logoUrl}
+          src={imgSrc}
           alt={profile.name}
           className="w-full h-full rounded-full object-cover border-2 border-amber-500 shadow-lg"
+          loading="eager"
+          fetchPriority="high"
+          decoding="async"
         />
       </div>
     );
