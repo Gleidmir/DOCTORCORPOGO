@@ -180,6 +180,15 @@ function RootComponent() {
       if (tenant) {
         window.localStorage.setItem("mbg_client_tenant", tenant);
       }
+      // PWA: registra o Service Worker SOMENTE na área do cliente (/client).
+      // Admin e login nunca são cacheados.
+      if (
+        import.meta.env.PROD &&
+        "serviceWorker" in navigator &&
+        window.location.pathname.startsWith("/client")
+      ) {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      }
     }
     initDB();
   }, []);
