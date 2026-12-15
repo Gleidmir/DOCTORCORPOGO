@@ -73,13 +73,19 @@ export const Route = createFileRoute("/client")({
       ? `Agende seu horário na clínica ${profile.name} online de forma rápida e prática!`
       : "DoctorCorpo GO — Sistema de agendamento online fácil e prático.";
     const logoUrl = profile?.logoUrl?.trim() || DEFAULT_OG_IMAGE;
-    const imageType = logoUrl.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
     // Versão otimizada espelhada no próprio site (public/clinics/<prefixo>.webp), se existir:
     // carrega instantâneo em vez do arquivo externo pesado.
     const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
     const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/")
       ? `/clinics/${tenantPrefix}.webp`
       : null;
+    // og:image precisa ser URL ABSOLUTA (WhatsApp/Facebook não resolvem caminho relativo)
+    const finalImage = mirrorUrl ? `https://doctorcorpogo.netlify.app${mirrorUrl}` : logoUrl;
+    const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp")
+      ? "image/webp"
+      : finalImage.toLowerCase().split("?")[0].endsWith(".png")
+        ? "image/png"
+        : "image/jpeg";
 
     return {
       meta: [
@@ -87,16 +93,16 @@ export const Route = createFileRoute("/client")({
         { name: "description", content: description },
         { property: "og:title", content: title },
         { property: "og:description", content: description },
-        { property: "og:image", content: logoUrl },
-        { property: "og:image:secure_url", content: logoUrl },
+        { property: "og:image", content: finalImage },
+        { property: "og:image:secure_url", content: finalImage },
         { property: "og:image:type", content: imageType },
-        { property: "og:image:width", content: "1200" },
-        { property: "og:image:height", content: "630" },
+        { property: "og:image:width", content: mirrorUrl ? "512" : "1200" },
+        { property: "og:image:height", content: mirrorUrl ? "512" : "630" },
         { property: "og:type", content: "website" },
         { name: "twitter:card", content: "summary_large_image" },
         { name: "twitter:title", content: title },
         { name: "twitter:description", content: description },
-        { name: "twitter:image", content: logoUrl },
+        { name: "twitter:image", content: finalImage },
         { name: "twitter:image:alt", content: title },
       ],
       links: [

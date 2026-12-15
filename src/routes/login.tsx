@@ -37,7 +37,8 @@ export const Route = createFileRoute("/login")({
     // Espelho otimizado no próprio site (44KB) para a prévia carregar na hora
     const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
     const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/") ? `/clinics/${tenantPrefix}.webp` : null;
-    const finalImage = mirrorUrl || logoUrl;
+    // og:image precisa ser URL ABSOLUTA (WhatsApp/Facebook não resolvem caminho relativo)
+    const finalImage = mirrorUrl ? `https://doctorcorpogo.netlify.app${mirrorUrl}` : logoUrl;
     const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp") ? "image/webp" : finalImage.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
 
     return {
@@ -49,8 +50,8 @@ export const Route = createFileRoute("/login")({
         { property: "og:image", content: finalImage },
         { property: "og:image:secure_url", content: finalImage },
         { property: "og:image:type", content: imageType },
-        { property: "og:image:width", content: "1200" },
-        { property: "og:image:height", content: "630" },
+        { property: "og:image:width", content: mirrorUrl ? "512" : "1200" },
+        { property: "og:image:height", content: mirrorUrl ? "512" : "630" },
         { property: "og:type", content: "website" },
         { name: "twitter:card", content: "summary_large_image" },
         { name: "twitter:title", content: title },
