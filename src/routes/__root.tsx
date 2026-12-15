@@ -112,43 +112,43 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       {
         rel: "icon",
         type: "image/png",
-        href: "/og_image.png?v=5",
+        href: "/og_image.png?v=6",
       },
       {
         rel: "apple-touch-icon",
-        href: "https://doctorcorpogo.netlify.app/og_image.png?v=5",
+        href: "https://doctorcorpogo.netlify.app/og_image.png?v=6",
       },
       {
         rel: "canonical",
         href: "https://doctorcorpogo.netlify.app",
       },
     ],
-    scripts: [
-      {
-        type: "application/ld+json",
-        children: JSON.stringify({
-          "@context": "https://schema.org",
-          "@type": "Dentist",
-          "name": "DoctorCorpo GO",
-          "image": "https://doctorcorpogo.netlify.app/og_image.png?v=5",
-          "url": "https://doctorcorpogo.netlify.app",
-          "telephone": "+5562993299120",
-          "priceRange": "$$$",
-          "address": {
-            "@type": "PostalAddress",
-            "addressLocality": "Goiânia",
-            "addressRegion": "GO",
-            "addressCountry": "BR"
-          },
-          "openingHoursSpecification": {
-            "@type": "OpeningHoursSpecification",
-            "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
-            "opens": "08:00",
-            "closes": "19:00"
-          }
-        })
-      }
-    ],
+      scripts: [
+        {
+          type: "application/ld+json",
+          children: JSON.stringify({
+            "@context": "https://schema.org",
+            "@type": "Dentist",
+            "name": "DoctorCorpo GO",
+            "image": "https://doctorcorpogo.netlify.app/og_image.png?v=6",
+            "url": "https://doctorcorpogo.netlify.app",
+            "telephone": "+5562993299120",
+            "priceRange": "$$$",
+            "address": {
+              "@type": "PostalAddress",
+              "addressLocality": "Goiânia",
+              "addressRegion": "GO",
+              "addressCountry": "BR"
+            },
+            "openingHoursSpecification": {
+              "@type": "OpeningHoursSpecification",
+              "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+              "opens": "08:00",
+              "closes": "19:00"
+            }
+          })
+        }
+      ],
   }),
   shellComponent: RootShell,
   component: RootComponent,
