@@ -76,7 +76,22 @@ export default async (request: Request, context: Context) => {
         }
       } catch (e) {}
     }
-    const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp")
+
+    // Genérico para QUALQUER clínica com logo externo pesado: redimensiona via
+    // Netlify Image CDN (512px WebP) — só usa se o CDN responder imagem de verdade;
+    // se falhar, mantém o link direto cadastrado pela clínica.
+    const isExternalLogo =
+      /^https?:\/\//i.test(shopLogo) && !shopLogo.includes("/clinics/") && !shopLogo.includes(".supabase.co");
+    if (isExternalLogo && finalImage === shopLogo) {
+      try {
+        const cdnUrl = `${url.origin}/.netlify/images?url=${encodeURIComponent(shopLogo)}&w=512&output=webp&q=75`;
+        const cdnRes = await fetch(cdnUrl);
+        if (cdnRes.ok && (cdnRes.headers.get("content-type") || "").includes("image/")) {
+          finalImage = cdnUrl;
+        }
+      } catch (e) {}
+    }
+    const imageType = finalImage.includes("/.netlify/images") || finalImage.toLowerCase().split("?")[0].endsWith(".webp")
       ? "image/webp"
       : finalImage.toLowerCase().split("?")[0].endsWith(".png")
         ? "image/png"
@@ -87,7 +102,7 @@ export default async (request: Request, context: Context) => {
       .replace(/<title>.*?<\/title>/gi, "")
       .replace(bulletproofMetaRegex, "");
 
-    const isMirror = finalImage.includes("/clinics/");
+    const isMirror = finalImage.includes("/clinics/") || finalImage.includes("/.netlify/images");
     const ogImageWidth = isMirror ? "512" : "1200";
     const ogImageHeight = isMirror ? "512" : "630";
 

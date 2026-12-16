@@ -67,6 +67,21 @@ export default async (request: Request, context: Context) => {
     } catch (e) {}
   }
 
+  // Genérico para qualquer clínica com logo externo: ícone redimensionado via
+  // Netlify Image CDN (512px WebP) — só usa se o CDN responder imagem de verdade.
+  const isExternalLogo =
+    /^https?:\/\//i.test(shopLogo) && !shopLogo.includes("/clinics/") && !shopLogo.includes(".supabase.co");
+  if (isExternalLogo && iconUrl === new URL(shopLogo, url.origin).toString()) {
+    try {
+      const cdnUrl = `${url.origin}/.netlify/images?url=${encodeURIComponent(shopLogo)}&w=512&output=webp&q=75`;
+      const cdnRes = await fetch(cdnUrl);
+      if (cdnRes.ok && (cdnRes.headers.get("content-type") || "").includes("image/")) {
+        iconUrl = cdnUrl;
+        iconType = "image/webp";
+      }
+    } catch (e) {}
+  }
+
   const displayName = shopName || "DoctorCorpo GO";
   const startUrl = tenantParam ? `/client?t=${encodeURIComponent(tenantParam)}` : "/client";
   const manifest = {

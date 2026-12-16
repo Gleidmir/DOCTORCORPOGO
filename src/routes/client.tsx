@@ -409,17 +409,22 @@ function ShopCircleLogo({ profile, className = "w-12 h-12" }: { profile: BarberS
   const logoUrl = profile?.logoUrl?.trim() || "";
   const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
   const mirrorUrl = tenantPrefix && logoUrl && !logoUrl.includes("/clinics/") ? `/clinics/${tenantPrefix}.webp` : "";
-  const preferredSrc = mirrorUrl || logoUrl;
+  // Genérico para qualquer clínica: logo externo pesado é redimensionado no servidor
+  // (Netlify Image CDN, mesma origem = carregamento rápido e sem travar o canvas).
+  const isExternalLogo = /^https?:\/\//i.test(logoUrl) && !logoUrl.includes("/clinics/") && !logoUrl.includes(".supabase.co");
+  const cdnUrl = isExternalLogo ? `/.netlify/images?url=${encodeURIComponent(logoUrl)}&w=256&output=webp&q=70` : "";
+  const logoSteps = [mirrorUrl, cdnUrl, logoUrl].filter((v, i, a) => !!v && a.indexOf(v) === i);
+  const preferredSrc = logoSteps[0] || "";
 
   const [imgSrc, setImgSrc] = useState<string>(preferredSrc);
   const [hasError, setHasError] = useState(false);
-  const triedFallbackRef = useRef(false);
+  const stepRef = useRef(0);
 
   // Sincroniza quando o perfil fica disponível (SSR -> cliente)
   useEffect(() => {
+    stepRef.current = 0;
     setImgSrc(preferredSrc);
     setHasError(false);
-    triedFallbackRef.current = false;
   }, [preferredSrc]);
 
   // Cache local (miniatura base64) só para acelerar aberturas futuras — nunca bloqueia a foto atual
@@ -454,8 +459,8 @@ function ShopCircleLogo({ profile, className = "w-12 h-12" }: { profile: BarberS
       }
     };
     img.onerror = () => {};
-    img.src = logoUrl;
-  }, [logoUrl, profile?.tenantId]);
+    img.src = cdnUrl || logoUrl;
+  }, [logoUrl, cdnUrl, profile?.tenantId]);
 
   if (!logoUrl || hasError) {
     return <BarberGoLogo className={className} animate={false} />;
@@ -471,9 +476,10 @@ function ShopCircleLogo({ profile, className = "w-12 h-12" }: { profile: BarberS
         fetchPriority="high"
         decoding="async"
         onError={() => {
-          if (!triedFallbackRef.current && mirrorUrl && imgSrc === mirrorUrl) {
-            triedFallbackRef.current = true;
-            setImgSrc(logoUrl);
+          // Cadeia de fallback: espelho local -> versão redimensionada -> link original da clínica
+          if (stepRef.current < logoSteps.length - 1) {
+            stepRef.current += 1;
+            setImgSrc(logoSteps[stepRef.current]);
           } else {
             setHasError(true);
           }
