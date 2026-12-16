@@ -1550,6 +1550,16 @@ export const getClinicPngMirror = async (profile: BarberShopProfile | null): Pro
   if (!profile?.tenantId) return null;
   const prefix = profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "");
   if (!prefix) return null;
+  // Logo do Supabase Storage (upload novo): converte para PNG via weserv.
+  // Nunca retorna o espelho antigo — senão o ícone instalado mostraria a foto anterior.
+  if (profile.logoUrl?.includes(".supabase.co/storage")) {
+    try {
+      const u = new URL(profile.logoUrl);
+      return `https://images.weserv.nl/?url=ssl:${u.host}${u.pathname}&w=512&output=png`;
+    } catch (e) {
+      return null;
+    }
+  }
   try {
     const res = await fetch(`https://doctorcorpogo.netlify.app/clinics/${prefix}.png`, { method: "HEAD" });
     return res.ok ? `https://doctorcorpogo.netlify.app/clinics/${prefix}.png` : null;
@@ -1599,14 +1609,17 @@ export const uploadLogoToSupabase = async (dataUrl: string, tenantId: string): P
   try {
     const res = await fetch(dataUrl);
     const blob = await res.blob();
-    const fileExt = "jpg";
-    const fileName = `logo_${tenantId.replace(/[^a-zA-Z0-9]/g, "_")}_${Date.now()}.${fileExt}`;
+    // Nome FIXO por clínica: cada novo upload sobrescreve o arquivo anterior
+    // (upsert), então o storage nunca acumula cópias — 1 objeto por clínica.
+    const isPng = blob.type === "image/png";
+    const fileExt = isPng ? "png" : "webp";
+    const fileName = `logo_${tenantId.replace(/[^a-zA-Z0-9]/g, "_")}.${fileExt}`;
     const filePath = `logos/${fileName}`;
 
     const { error } = await supabase.storage
       .from("clinic-logos")
       .upload(filePath, blob, {
-        contentType: "image/jpeg",
+        contentType: isPng ? "image/png" : "image/webp",
         upsert: true,
       });
 
@@ -1619,7 +1632,10 @@ export const uploadLogoToSupabase = async (dataUrl: string, tenantId: string): P
       .from("clinic-logos")
       .getPublicUrl(filePath);
 
-    return publicUrlData?.publicUrl || null;
+    if (!publicUrlData?.publicUrl) return null;
+    // ?v=<timestamp>: como o arquivo é sobrescrito no mesmo endereço, a versão
+    // na URL força WhatsApp/navegador a buscar a foto nova em vez da em cache.
+    return `${publicUrlData.publicUrl}?v=${Date.now()}`;
   } catch (e) {
     console.error("Erro ao subir imagem no Supabase Storage:", e);
     return null;

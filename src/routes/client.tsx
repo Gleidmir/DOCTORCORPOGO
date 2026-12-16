@@ -77,9 +77,10 @@ export const Route = createFileRoute("/client")({
       : "DoctorCorpo GO — Sistema de agendamento online fácil e prático.";
     const logoUrl = profile?.logoUrl?.trim() || DEFAULT_OG_IMAGE;
     // Versão otimizada espelhada no próprio site (public/clinics/<prefixo>.webp), se existir:
-    // carrega instantâneo em vez do arquivo externo pesado.
+    // carrega instantâneo em vez do arquivo externo pesado. Logo do Storage
+    // (upload novo) já é otimizado — usa direto, senão prenderia a foto antiga.
     const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
-    const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/")
+    const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/") && !profile.logoUrl.includes(".supabase.co/storage")
       ? `/clinics/${tenantPrefix}.webp`
       : null;
     // og:image precisa ser URL ABSOLUTA (WhatsApp/Facebook não resolvem caminho relativo)
@@ -411,13 +412,16 @@ function ClientDashboard() {
 
 // Circular logo component for rendering either custom clinic logo or default logo.
 // A foto da clínica é renderizada IMEDIATAMENTE (sem placeholder/loading gate):
-// prefere a versão otimizada espelhada no site (/clinics/<prefixo>.webp, ~44KB)
-// e cai para a URL cadastrada se o espelho não existir. Em segundo plano, salva
-// uma miniatura base64 no localStorage para aberturas seguintes serem instantâneas.
+// logo do Storage vai direto; logo externo pesado prefere a versão espelhada
+// (/clinics/<prefixo>.webp, ~44KB). Em segundo plano, salva uma miniatura
+// base64 no localStorage (chave com hash da URL) para aberturas seguintes.
 function ShopCircleLogo({ profile, className = "w-12 h-12" }: { profile: BarberShopProfile | null; className?: string }) {
   const logoUrl = profile?.logoUrl?.trim() || "";
   const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
-  const mirrorUrl = tenantPrefix && logoUrl && !logoUrl.includes("/clinics/") ? `/clinics/${tenantPrefix}.webp` : "";
+  // Logo do Storage (upload novo do admin, já otimizado) vai direto na URL
+  // cadastrada; o espelho entra só para logo externo pesado (postimg etc.).
+  const isStorageLogo = logoUrl.includes(".supabase.co/storage");
+  const mirrorUrl = tenantPrefix && logoUrl && !logoUrl.includes("/clinics/") && !isStorageLogo ? `/clinics/${tenantPrefix}.webp` : "";
   // Genérico para qualquer clínica: logo externo pesado é redimensionado no servidor
   // (Netlify Image CDN, mesma origem = carregamento rápido e sem travar o canvas).
   const isExternalLogo = /^https?:\/\//i.test(logoUrl) && !logoUrl.includes("/clinics/") && !logoUrl.includes(".supabase.co");
@@ -439,7 +443,11 @@ function ShopCircleLogo({ profile, className = "w-12 h-12" }: { profile: BarberS
   // Cache local (miniatura base64) só para acelerar aberturas futuras — nunca bloqueia a foto atual
   useEffect(() => {
     if (!logoUrl || typeof window === "undefined") return;
-    const cacheKey = `logo_cache_${profile?.tenantId}`;
+    // Hash simples da URL na chave: foto nova (URL/v= mudou) nunca reutiliza
+    // a miniatura antiga guardada por até 7 dias.
+    let logoHash = 0;
+    for (let i = 0; i < logoUrl.length; i++) logoHash = (logoHash * 31 + logoUrl.charCodeAt(i)) >>> 0;
+    const cacheKey = `logo_cache_${profile?.tenantId}_${logoHash.toString(36)}`;
     try {
       const cached = window.localStorage.getItem(cacheKey);
       if (cached) {

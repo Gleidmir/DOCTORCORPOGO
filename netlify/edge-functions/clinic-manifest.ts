@@ -60,7 +60,10 @@ export default async (request: Request, context: Context) => {
   const directIconUrl = iconUrl;
   let resolvedIcon = false;
 
-  if (prefix && shopLogo && !shopLogo.includes("/clinics/")) {
+  // Logo no Supabase Storage (upload novo do admin) NÃO usa o espelho PNG antigo:
+  // segue para logo direto/conversão weserv abaixo, senão o ícone instalado
+  // mostraria sempre a foto anterior à troca.
+  if (prefix && shopLogo && !shopLogo.includes("/clinics/") && !shopLogo.includes(".supabase.co/storage")) {
     try {
       const pngMirror = `${url.origin}/clinics/${prefix}.png`;
       const head = await fetch(pngMirror, { method: "HEAD" });

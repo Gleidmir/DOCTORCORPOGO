@@ -64,10 +64,11 @@ export default async (request: Request, context: Context) => {
       : "DoctorCorpo GO — Sistema de agendamento online fácil e prático.";
     let finalImage = shopLogo || DEFAULT_OG_IMAGE;
 
-    // Prioriza a versão otimizada (~44KB) espelhada no site: o WhatsApp baixa em
-    // milissegundos em vez de esperar o arquivo externo pesado (1,7MB+).
+    // Prioriza a versão otimizada (~44KB) espelhada no site SOMENTE para logo
+    // externo pesado: logo já no Supabase Storage (upload do admin, otimizado
+    // ~400px) é usado direto — senão a prévia mostraria sempre a foto antiga.
     const tenantPrefix = canonicalTenant.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    if (tenantPrefix && shopLogo && !shopLogo.includes("/clinics/")) {
+    if (tenantPrefix && shopLogo && !shopLogo.includes("/clinics/") && !shopLogo.includes(".supabase.co/storage")) {
       try {
         const mirror = `${url.origin}/clinics/${tenantPrefix}.webp`;
         const head = await fetch(mirror, { method: "HEAD" });
@@ -101,11 +102,16 @@ export default async (request: Request, context: Context) => {
     // WebP/arquivo pesado faz o iOS gerar a letra inicial do título). Resolve um PNG verificado
     // da clínica: espelho PNG > logo PNG/JPG cadastrado > conversão PNG via weserv.
     let appleIcon = "";
-    try {
-      const pngMirror = `${url.origin}/clinics/${tenantPrefix}.png`;
-      const head = await fetch(pngMirror, { method: "HEAD" });
-      if (head.ok) appleIcon = pngMirror;
-    } catch (e) {}
+    const isStorageLogo = shopLogo.includes(".supabase.co/storage");
+    // Logo do Storage (upload novo, WebP) NÃO pode cair no espelho PNG antigo:
+    // tenta converter via weserv primeiro; espelho fica só como último recurso.
+    if (!isStorageLogo) {
+      try {
+        const pngMirror = `${url.origin}/clinics/${tenantPrefix}.png`;
+        const head = await fetch(pngMirror, { method: "HEAD" });
+        if (head.ok) appleIcon = pngMirror;
+      } catch (e) {}
+    }
     if (!appleIcon && shopLogo && /\.(png|jpe?g)(\?.*)?$/i.test(shopLogo.split("?")[0])) {
       appleIcon = shopLogo;
     }
@@ -117,6 +123,13 @@ export default async (request: Request, context: Context) => {
         if (weservRes.ok && (weservRes.headers.get("content-type") || "").includes("image/png")) {
           appleIcon = weserv;
         }
+      } catch (e) {}
+    }
+    if (!appleIcon && isStorageLogo && tenantPrefix) {
+      try {
+        const pngMirror = `${url.origin}/clinics/${tenantPrefix}.png`;
+        const head = await fetch(pngMirror, { method: "HEAD" });
+        if (head.ok) appleIcon = pngMirror;
       } catch (e) {}
     }
 

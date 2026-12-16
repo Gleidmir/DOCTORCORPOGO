@@ -36,9 +36,10 @@ export const Route = createFileRoute("/login")({
       ? `Agende sua consulta ou procedimento na clínica ${profile.name} online.`
       : "Acesse sua conta para agendar consultas ou gerenciar atendimentos na clínica.";
     const logoUrl = profile?.logoUrl?.trim() || DEFAULT_OG_IMAGE;
-    // Espelho otimizado no próprio site (44KB) para a prévia carregar na hora
+    // Espelho otimizado no próprio site (44KB) para a prévia carregar na hora —
+    // só para logo externo: logo do Storage (upload novo) vai direto.
     const tenantPrefix = profile?.tenantId ? profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "") : "";
-    const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/") ? `/clinics/${tenantPrefix}.webp` : null;
+    const mirrorUrl = tenantPrefix && profile?.logoUrl && !profile.logoUrl.includes("/clinics/") && !profile.logoUrl.includes(".supabase.co/storage") ? `/clinics/${tenantPrefix}.webp` : null;
     // og:image precisa ser URL ABSOLUTA (WhatsApp/Facebook não resolvem caminho relativo)
     const finalImage = mirrorUrl ? `https://doctorcorpogo.netlify.app${mirrorUrl}` : logoUrl;
     // iOS usa apple-touch-icon (PNG obrigatório): espelho PNG verificado ou logo PNG/JPG cadastrado.
@@ -281,7 +282,9 @@ function LoginPage() {
             {shopProfile?.logoUrl ? (
               <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-amber-500 mb-3 flex items-center justify-center bg-zinc-900 shadow-xl shrink-0">
                 <img
-                  src={`/clinics/${String(shopProfile.tenantId || "").split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "")}.webp`}
+                  src={(shopProfile.logoUrl || "").includes(".supabase.co/storage")
+                    ? shopProfile.logoUrl
+                    : `/clinics/${String(shopProfile.tenantId || "").split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "")}.webp`}
                   alt={shopProfile.name}
                   className="w-full h-full object-cover"
                   onError={(e) => {

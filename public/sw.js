@@ -1,6 +1,6 @@
 // DoctorCorpo GO — Service Worker (manual, sem plugin)
 // Registrado APENAS nas páginas /client — não cacheia /admin nem /login.
-const CACHE = "doctorcorpo-client-v1";
+const CACHE = "doctorcorpo-client-v2";
 const STATIC_ASSETS = ["/manifest.json", "/og_image.png", "/apple-touch-icon.png", "/logo.png"];
 
 self.addEventListener("install", (event) => {

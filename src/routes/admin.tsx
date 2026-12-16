@@ -1892,7 +1892,7 @@ function AdminDashboard() {
                                   toast.error("A imagem deve ter no máximo 5MB.");
                                   return;
                                 }
-                                toast.loading("Processando e enviando imagem...");
+                                const toastId = toast.loading("Processando e enviando imagem...");
                                 try {
                                   // Redimensiona e comprime a imagem antes do upload (máx 400x400, 80% qualidade)
                                   const optimizedBlob = await new Promise<Blob>((resolve, reject) => {
@@ -1933,13 +1933,24 @@ function AdminDashboard() {
                                   const publicUrl = await uploadLogoToSupabase(URL.createObjectURL(optimizedBlob), tenantEmail);
                                   if (publicUrl) {
                                     setShopLogoUrl(publicUrl);
-                                    toast.success("Imagem enviada e otimizada com sucesso!");
+                                    // Salva direto no banco ao enviar: o cliente já vê a foto
+                                    // nova sem depender de clicar em "Salvar" depois.
+                                    if (shopName.trim()) {
+                                      await updateBarberShopProfile({
+                                        tenantId: tenantEmail,
+                                        name: shopName,
+                                        logoUrl: publicUrl,
+                                      });
+                                    }
+                                    toast.success("Imagem enviada e salva com sucesso!", { id: toastId });
                                   } else {
-                                    toast.error("Falha no upload. Tente colar o link manualmente.");
+                                    toast.error("Falha no upload. Tente novamente.", { id: toastId });
                                   }
                                 } catch (err) {
                                   console.error(err);
-                                  toast.error("Erro ao processar/enviar imagem.");
+                                  toast.error("Erro ao processar/enviar imagem.", { id: toastId });
+                                } finally {
+                                  toast.dismiss(toastId);
                                 }
                               }}
                             />
@@ -1950,15 +1961,8 @@ function AdminDashboard() {
                             </div>
                           </label>
                         </div>
-                        <input
-                          type="text"
-                          value={shopLogoUrl}
-                          onChange={(e) => setShopLogoUrl(e.target.value)}
-                          placeholder="Ou cole o link direto da imagem (ex: https://i.postimg.cc/...)"
-                          className="w-full rounded-xl bg-zinc-950 px-4 py-3 text-xs text-amber-300 placeholder:text-zinc-600 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.15)] focus:ring-amber-400 focus:outline-none transition-all"
-                        />
                         <p className="text-[10px] text-zinc-500 leading-relaxed font-semibold">
-                          A imagem será usada no topo do app e na prévia do WhatsApp quando o link de agendamento for enviado!
+                          Ao enviar, a foto é salva automaticamente e usada no topo do app e na prévia do WhatsApp quando o link de agendamento for enviado!
                         </p>
                       </div>
                     </div>
