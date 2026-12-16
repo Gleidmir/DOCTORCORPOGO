@@ -2,16 +2,6 @@
   command = "npm run build"
   publish = "dist"
 
-# Redimensionamento automático de logos externos pesados (qualquer clínica):
-# /.netlify/images?url=<logo>&w=512&output=webp — usado na prévia do link e no ícone do app.
-[images]
-  remote_images = [
-    { domain = "i.postimg.cc" },
-    { domain = "*.postimg.cc" },
-    { domain = "i.imgur.com" },
-    { domain = "*.imgur.com" },
-  ]
-
 [[edge_functions]]
   function = "og-meta"
   path = "/client*"
