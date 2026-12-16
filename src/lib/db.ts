@@ -1543,6 +1543,21 @@ export const getBarberShopProfile = async (tenantId: string): Promise<BarberShop
   return null;
 };
 
+// Espelho PNG otimizado da foto da clínica no próprio site — usado como
+// apple-touch-icon (ícone do iOS ao adicionar à tela de início, que não aceita WebP).
+// Retorna a URL absoluta se o arquivo existir; null caso contrário.
+export const getClinicPngMirror = async (profile: BarberShopProfile | null): Promise<string | null> => {
+  if (!profile?.tenantId) return null;
+  const prefix = profile.tenantId.split("@")[0].toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  if (!prefix) return null;
+  try {
+    const res = await fetch(`https://doctorcorpogo.netlify.app/clinics/${prefix}.png`, { method: "HEAD" });
+    return res.ok ? `https://doctorcorpogo.netlify.app/clinics/${prefix}.png` : null;
+  } catch (e) {
+    return null;
+  }
+};
+
 export const updateBarberShopProfile = async (profile: BarberShopProfile): Promise<void> => {
   const targetTenantId = (!profile.tenantId || profile.tenantId === "default") ? getCurrentTenantId() : profile.tenantId;
   const cleanLogoUrl = profile.logoUrl?.trim() || undefined;

@@ -97,10 +97,34 @@ export default async (request: Request, context: Context) => {
         ? "image/png"
         : "image/jpeg";
 
+    // iOS: o ícone ao "Adicionar à Tela de Início" vem do apple-touch-icon (PNG obrigatório;
+    // WebP/arquivo pesado faz o iOS gerar a letra inicial do título). Resolve um PNG verificado
+    // da clínica: espelho PNG > logo PNG/JPG cadastrado > conversão PNG via weserv.
+    let appleIcon = "";
+    try {
+      const pngMirror = `${url.origin}/clinics/${tenantPrefix}.png`;
+      const head = await fetch(pngMirror, { method: "HEAD" });
+      if (head.ok) appleIcon = pngMirror;
+    } catch (e) {}
+    if (!appleIcon && shopLogo && /\.(png|jpe?g)(\?.*)?$/i.test(shopLogo.split("?")[0])) {
+      appleIcon = shopLogo;
+    }
+    if (!appleIcon && /^https?:\/\//i.test(shopLogo)) {
+      try {
+        const u = new URL(shopLogo);
+        const weserv = `https://images.weserv.nl/?url=${u.protocol === "https:" ? "ssl:" : ""}${u.host}${u.pathname}&w=512&output=png`;
+        const weservRes = await fetch(weserv);
+        if (weservRes.ok && (weservRes.headers.get("content-type") || "").includes("image/png")) {
+          appleIcon = weserv;
+        }
+      } catch (e) {}
+    }
+
     const bulletproofMetaRegex = /<meta\s+[^>]*?(?:property="og:[^"]*"|name="og:[^"]*"|name="twitter:[^"]*"|property="twitter:[^"]*"|name="description")[^>]*?\/?>/gi;
     html = html
       .replace(/<title>.*?<\/title>/gi, "")
-      .replace(bulletproofMetaRegex, "");
+      .replace(bulletproofMetaRegex, "")
+      .replace(/<link[^>]*rel=["']apple-touch-icon["'][^>]*\/?>/gi, "");
 
     const isMirror = finalImage.includes("/clinics/") || finalImage.includes("/.netlify/images");
     const ogImageWidth = isMirror ? "512" : "1200";
@@ -108,6 +132,7 @@ export default async (request: Request, context: Context) => {
 
     const metaTagsToInject = `
       <title>${finalTitle}</title>
+      ${appleIcon ? `<link rel="apple-touch-icon" href="${appleIcon}" />` : ""}
       <meta property="og:title" content="${finalTitle}" />
       <meta property="og:description" content="${finalDescription}" />
       <meta property="og:image" content="${finalImage}" />

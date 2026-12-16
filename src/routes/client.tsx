@@ -33,6 +33,7 @@ import {
   DEFAULT_ADMIN_PHONE,
   resetLocalDB,
   getBarberShopProfile,
+  getClinicPngMirror,
   type BarberShopProfile,
   checkSubscriptionStatus,
   type SubscriptionCheck,
@@ -62,9 +63,10 @@ export const Route = createFileRoute("/client")({
     const tenant = (search.t as string) || (search.barberia as string) || (search.clinica as string) || "";
     if (tenant) {
       const profile = await getBarberShopProfile(tenant);
-      return { profile };
+      const pngIcon = profile?.logoUrl ? await getClinicPngMirror(profile) : null;
+      return { profile, pngIcon };
     }
-    return { profile: null };
+    return { profile: null, pngIcon: null };
   },
   head: ({ loaderData }) => {
     const profile = loaderData?.profile;
@@ -81,6 +83,11 @@ export const Route = createFileRoute("/client")({
       : null;
     // og:image precisa ser URL ABSOLUTA (WhatsApp/Facebook não resolvem caminho relativo)
     const finalImage = mirrorUrl ? `https://doctorcorpogo.netlify.app${mirrorUrl}` : logoUrl;
+    // iOS usa apple-touch-icon (PNG obrigatório): espelho PNG verificado ou logo PNG/JPG cadastrado.
+    const pngIcon = (loaderData as any)?.pngIcon as string | null | undefined;
+    const appleTouchIcon =
+      pngIcon ||
+      (profile?.logoUrl && /\.(png|jpe?g)(\?.*)?$/i.test(profile.logoUrl.split("?")[0]) ? profile.logoUrl : null);
     const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp")
       ? "image/webp"
       : finalImage.toLowerCase().split("?")[0].endsWith(".png")
@@ -113,8 +120,8 @@ export const Route = createFileRoute("/client")({
         ...(profile?.logoUrl ? [
           { rel: "preload", as: "image", href: mirrorUrl || logoUrl, fetchPriority: "high" },
           { rel: "icon", href: logoUrl },
-          { rel: "apple-touch-icon", href: logoUrl },
         ] : []),
+        ...(appleTouchIcon ? [{ rel: "apple-touch-icon", href: appleTouchIcon }] : []),
       ],
     };
   },

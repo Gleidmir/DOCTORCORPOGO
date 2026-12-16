@@ -112,10 +112,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         type: "image/png",
         href: "/og_image.png?v=6",
       },
-      {
-        rel: "apple-touch-icon",
-        href: "https://doctorcorpogo.netlify.app/og_image.png?v=6",
-      },
+      // Sem apple-touch-icon aqui: o iOS usaria o primeiro link (logo do app).
+      // O ícone correto (foto da clínica, em PNG) é injetado pelas rotas /client e /login.
       {
         rel: "canonical",
         href: "https://doctorcorpogo.netlify.app",
