@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
 import { ShieldAlert, ArrowLeft, Loader2, Phone, User, Mail, Lock } from "lucide-react";
 import { BarberGoLogo } from "../components/ui/logo";
+import { InstallAppButton } from "../components/InstallAppButton";
 import { toast } from "sonner";
 import { getCurrentUser, setCurrentUser, addClient, logout, getBarberShopProfile, getClinicPngMirror } from "../lib/db";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
@@ -268,7 +269,8 @@ function LoginPage() {
   return (
     <div className="min-h-screen bg-zinc-950 text-white flex flex-col justify-between antialiased">
       {/* Header / Nav */}
-      <header className="px-6 py-4 flex items-center min-h-[52px]">
+      <header className="px-6 py-4 flex items-center justify-end min-h-[52px]">
+        {shopProfile && activeTab !== "admin" && <InstallAppButton clinicName={shopProfile.name} />}
       </header>
 
       {/* Main card */}
