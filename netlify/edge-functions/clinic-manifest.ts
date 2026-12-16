@@ -51,35 +51,58 @@ export default async (request: Request, context: Context) => {
     }
   }
 
-  // Prefere a versão otimizada espelhada no site (~44KB) quando ela existir —
-  // é a foto que vira ícone/splash do app instalado, sem baixar arquivo pesado.
+  // Ícone do app instalado: Chrome/Android NÃO aceita WebP como ícone de manifest
+  // (mostra a letra inicial do nome). Prioridade: PNG espelhado no site > logo PNG/JPG
+  // cadastrado > conversão PNG via weserv (logos WebP de upload) > espelho WebP > direto.
   let iconUrl = shopLogo ? new URL(shopLogo, url.origin).toString() : DEFAULT_ICON;
   let iconType = shopLogo ? imageTypeFor(shopLogo) : "image/png";
   const prefix = tenantPrefixOf(canonicalTenant);
+  const directIconUrl = iconUrl;
+  let resolvedIcon = false;
+
   if (prefix && shopLogo && !shopLogo.includes("/clinics/")) {
     try {
-      const mirror = `${url.origin}/clinics/${prefix}.webp`;
-      const head = await fetch(mirror, { method: "HEAD" });
+      const pngMirror = `${url.origin}/clinics/${prefix}.png`;
+      const head = await fetch(pngMirror, { method: "HEAD" });
       if (head.ok) {
-        iconUrl = mirror;
-        iconType = "image/webp";
+        iconUrl = pngMirror;
+        iconType = "image/png";
+        resolvedIcon = true;
       }
     } catch (e) {}
   }
 
-  // Genérico para qualquer clínica com logo externo: ícone redimensionado via
-  // Netlify Image CDN (512px WebP) — só usa se o CDN responder imagem de verdade.
-  const isExternalLogo =
-    /^https?:\/\//i.test(shopLogo) && !shopLogo.includes("/clinics/") && !shopLogo.includes(".supabase.co");
-  if (isExternalLogo && iconUrl === new URL(shopLogo, url.origin).toString()) {
+  if (!resolvedIcon && shopLogo && /\.(png|jpe?g)(\?.*)?$/i.test(shopLogo.split("?")[0])) {
+    resolvedIcon = true; // logo cadastrado já é PNG/JPG: o Chrome aceita direto
+  }
+
+  if (!resolvedIcon && /^https?:\/\//i.test(shopLogo)) {
     try {
-      const cdnUrl = `${url.origin}/.netlify/images?url=${encodeURIComponent(shopLogo)}&w=512&output=webp&q=75`;
-      const cdnRes = await fetch(cdnUrl);
-      if (cdnRes.ok && (cdnRes.headers.get("content-type") || "").includes("image/")) {
-        iconUrl = cdnUrl;
-        iconType = "image/webp";
+      const u = new URL(shopLogo);
+      const weserv = `https://images.weserv.nl/?url=${u.protocol === "https:" ? "ssl:" : ""}${u.host}${u.pathname}&w=512&output=png`;
+      const weservRes = await fetch(weserv);
+      if (weservRes.ok && (weservRes.headers.get("content-type") || "").includes("image/png")) {
+        iconUrl = weserv;
+        iconType = "image/png";
+        resolvedIcon = true;
       }
     } catch (e) {}
+  }
+
+  if (!resolvedIcon && prefix && shopLogo && !shopLogo.includes("/clinics/")) {
+    try {
+      const webpMirror = `${url.origin}/clinics/${prefix}.webp`;
+      const head = await fetch(webpMirror, { method: "HEAD" });
+      if (head.ok) {
+        iconUrl = webpMirror;
+        iconType = "image/webp";
+        resolvedIcon = true;
+      }
+    } catch (e) {}
+  }
+  if (!resolvedIcon) {
+    iconUrl = directIconUrl;
+    iconType = shopLogo ? imageTypeFor(shopLogo) : "image/png";
   }
 
   const displayName = shopName || "DoctorCorpo GO";
