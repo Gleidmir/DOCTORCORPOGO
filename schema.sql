@@ -304,3 +304,31 @@ DROP TRIGGER IF EXISTS trg_check_barber_shop_subscription ON public.barber_shops
 CREATE TRIGGER trg_check_barber_shop_subscription
   BEFORE INSERT OR UPDATE ON public.barber_shops
   FOR EACH ROW EXECUTE FUNCTION public.check_barber_shop_subscription();
+
+
+-- 5. Storage: bucket de fotos das clínicas (upload no painel "Minha Clínica")
+-- Como rodar: Supabase Dashboard > SQL Editor > New query > colar tudo > Run.
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('clinic-logos', 'clinic-logos', true)
+ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Leitura publica dos logos" ON storage.objects;
+CREATE POLICY "Leitura publica dos logos"
+  ON storage.objects FOR SELECT
+  USING (bucket_id = 'clinic-logos');
+
+DROP POLICY IF EXISTS "Upload de logos pelo admin" ON storage.objects;
+CREATE POLICY "Upload de logos pelo admin"
+  ON storage.objects FOR INSERT
+  WITH CHECK (bucket_id = 'clinic-logos');
+
+DROP POLICY IF EXISTS "Atualizacao de logos pelo admin" ON storage.objects;
+CREATE POLICY "Atualizacao de logos pelo admin"
+  ON storage.objects FOR UPDATE
+  USING (bucket_id = 'clinic-logos')
+  WITH CHECK (bucket_id = 'clinic-logos');
+
+DROP POLICY IF EXISTS "Exclusao de logos pelo admin" ON storage.objects;
+CREATE POLICY "Exclusao de logos pelo admin"
+  ON storage.objects FOR DELETE
+  USING (bucket_id = 'clinic-logos');
