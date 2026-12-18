@@ -1,7 +1,25 @@
 import type { Context } from "@netlify/edge-functions";
 
-const SUPABASE_URL = "https://jivbwqghmiwxgrljkmrp.supabase.co";
-const SUPABASE_ANON_KEY = "sb_publishable_D-2zZjJok7kV7V4-cvu9Wg_azYUv1tc";
+const getEnv = (key: string): string => {
+  try {
+    const netlifyEnv = (globalThis as any)?.Netlify?.env?.get?.(key);
+    if (netlifyEnv) return String(netlifyEnv);
+  } catch {}
+  try {
+    const denoEnv = (globalThis as any)?.Deno?.env?.get?.(key);
+    if (denoEnv) return String(denoEnv);
+  } catch {}
+  return "";
+};
+
+const SUPABASE_URL =
+  getEnv("VITE_SUPABASE_URL") ||
+  getEnv("SUPABASE_URL") ||
+  "https://jivbwqghmiwxgrljkmrp.supabase.co";
+const SUPABASE_ANON_KEY =
+  getEnv("VITE_SUPABASE_ANON_KEY") ||
+  getEnv("SUPABASE_ANON_KEY") ||
+  "sb_publishable_D-2zZjJok7kV7V4-cvu9Wg_azYUv1tc";
 const DEFAULT_OG_IMAGE = "https://doctorcorpogo.netlify.app/og_image.png?v=6";
 
 export const config = {

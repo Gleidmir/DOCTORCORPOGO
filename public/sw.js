@@ -1,6 +1,6 @@
 // DoctorCorpo GO — Service Worker (manual, sem plugin)
 // Registrado APENAS nas páginas /client — não cacheia /admin nem /login.
-const CACHE = "doctorcorpo-client-v3";
+const CACHE = "doctorcorpo-client-v4";
 const STATIC_ASSETS = ["/manifest.json", "/og_image.png", "/apple-touch-icon.png", "/logo.png"];
 
 self.addEventListener("install", (event) => {
@@ -31,11 +31,13 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Áreas restritas e manifesto dinâmico: nunca cachear
+  // Áreas restritas, manifesto dinâmico, APIs do Supabase e weserv.nl: nunca cachear
   if (
     url.pathname.startsWith("/admin") ||
     url.pathname.startsWith("/login") ||
-    url.pathname.startsWith("/manifest.webmanifest")
+    url.pathname.startsWith("/manifest.webmanifest") ||
+    url.hostname.endsWith(".supabase.co") ||
+    url.hostname === "images.weserv.nl"
   ) return;
 
   // Navegações: NetworkFirst (conteúdo SSR sempre atual), fallback pro cache offline
@@ -56,13 +58,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Assets estáticos (JS/CSS/imagens/fontes): CacheFirst — logo da clínica carrega instantâneo
+  // Assets estáticos (JS/CSS/imagens/fontes locais): CacheFirst
   const isStatic =
-    url.pathname.startsWith("/assets/") ||
-    request.destination === "image" ||
-    request.destination === "style" ||
-    request.destination === "script" ||
-    request.destination === "font";
+    url.origin === self.location.origin &&
+    (url.pathname.startsWith("/assets/") ||
+      request.destination === "image" ||
+      request.destination === "style" ||
+      request.destination === "script" ||
+      request.destination === "font");
 
   if (isStatic) {
     event.respondWith(
@@ -78,18 +81,5 @@ self.addEventListener("fetch", (event) => {
       })
     );
     return;
-  }
-
-  // API Supabase (GET): NetworkFirst com fallback pro cache
-  if (url.hostname.endsWith(".supabase.co")) {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(request, copy));
-          return response;
-        })
-        .catch(() => caches.match(request))
-    );
   }
 });

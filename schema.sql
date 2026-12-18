@@ -586,9 +586,17 @@ DROP POLICY IF EXISTS "Atualizacao de logos pelo admin" ON storage.objects;
 DROP POLICY IF EXISTS "Exclusao de logos pelo admin" ON storage.objects;
 
 DROP POLICY IF EXISTS "Leitura pública clinic-logos" ON storage.objects;
-CREATE POLICY "Leitura pública clinic-logos"
-ON storage.objects FOR SELECT
-USING (bucket_id = 'clinic-logos');
+DROP POLICY IF EXISTS "Leitura próprio tenant clinic-logos" ON storage.objects;
+CREATE POLICY "Leitura próprio tenant clinic-logos"
+ON storage.objects FOR SELECT TO authenticated
+USING (
+  bucket_id = 'clinic-logos'
+  AND (
+    starts_with(name, 'logos/logo_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '.')
+    OR starts_with(name, 'avatars/avatar_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '_')
+    OR (auth.jwt() ->> 'email') = 'gleidmircristino@hotmail.com'
+  )
+);
 
 DROP POLICY IF EXISTS "Upload próprio tenant clinic-logos" ON storage.objects;
 CREATE POLICY "Upload próprio tenant clinic-logos"

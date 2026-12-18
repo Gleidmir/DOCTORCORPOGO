@@ -47,7 +47,7 @@ export const Route = createFileRoute("/login")({
     const appleTouchIcon =
       pngIcon ||
       (profile?.logoUrl && /\.(png|jpe?g)(\?.*)?$/i.test(profile.logoUrl.split("?")[0]) ? profile.logoUrl : null);
-    const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp") ? "image/webp" : finalImage.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+    const imageType = finalImage.toLowerCase().split("?")[0].endsWith(".webp") ? "image/webp" : finalImage.toLowerCase().split("?")[0].endsWith(".png") ? "image/png" : "image/jpeg";
 
     return {
       meta: [

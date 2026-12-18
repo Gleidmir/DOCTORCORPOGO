@@ -91,6 +91,7 @@ import {
 } from "../lib/db";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 import { MasterAdminPanel } from "../components/MasterAdminPanel";
+import { InstallAppButton } from "../components/InstallAppButton";
 
 const weekdaysList = [
   { label: "Dom", value: 0 },
@@ -109,33 +110,49 @@ const hourOptions = [
 ];
 
 // Helper compartilhado de compressão leve no navegador (WebP) para logo da clínica e fotos dos especialistas
-const compressImageFile = (file: File, maxSize: number, quality: number): Promise<Blob> => {
+const compressImageFile = (
+  file: File,
+  maxSize: number,
+  quality: number,
+  squareCrop = false
+): Promise<Blob> => {
   return new Promise<Blob>((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       try {
         const canvas = document.createElement("canvas");
-        let { width, height } = img;
-        if (width > height) {
-          if (width > maxSize) {
-            height = Math.round((height * maxSize) / width);
-            width = maxSize;
-          }
-        } else {
-          if (height > maxSize) {
-            width = Math.round((width * maxSize) / height);
-            height = maxSize;
-          }
-        }
-        canvas.width = width;
-        canvas.height = height;
         const ctx = canvas.getContext("2d");
         if (!ctx) {
           URL.revokeObjectURL(objectUrl);
           return reject(new Error("Canvas context failed"));
         }
-        ctx.drawImage(img, 0, 0, width, height);
+
+        if (squareCrop) {
+          const side = Math.min(img.width, img.height);
+          const sx = Math.floor((img.width - side) / 2);
+          const sy = Math.floor((img.height - side) / 2);
+          canvas.width = maxSize;
+          canvas.height = maxSize;
+          ctx.drawImage(img, sx, sy, side, side, 0, 0, maxSize, maxSize);
+        } else {
+          let { width, height } = img;
+          if (width > height) {
+            if (width > maxSize) {
+              height = Math.round((height * maxSize) / width);
+              width = maxSize;
+            }
+          } else {
+            if (height > maxSize) {
+              width = Math.round((width * maxSize) / height);
+              height = maxSize;
+            }
+          }
+          canvas.width = width;
+          canvas.height = height;
+          ctx.drawImage(img, 0, 0, width, height);
+        }
+
         canvas.toBlob(
           (blob) => {
             URL.revokeObjectURL(objectUrl);
@@ -156,6 +173,28 @@ const compressImageFile = (file: File, maxSize: number, quality: number): Promis
     };
     img.src = objectUrl;
   });
+};
+
+const formatWhatsAppNumber = (phone: string): string => {
+  const digits = (phone || "").replace(/\D/g, "");
+  if (digits.length >= 10 && digits.length <= 11 && !digits.startsWith("55")) {
+    return `55${digits}`;
+  }
+  return digits;
+};
+
+const formatShortPhone = (phone: string): string => {
+  let digits = (phone || "").replace(/\D/g, "");
+  if (digits.length >= 12 && digits.startsWith("55")) {
+    digits = digits.slice(2);
+  }
+  if (digits.length === 11) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+  }
+  if (digits.length === 10) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  }
+  return phone;
 };
 
 function WhatsAppIcon({ className }: { className?: string }) {
@@ -980,6 +1019,7 @@ function AdminDashboard() {
               <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
               <span className="text-xs font-semibold text-emerald-300">Caixa Aberto</span>
             </div>
+            <InstallAppButton clinicName={shopProfile?.name} />
             <button
               onClick={() => loadAllData(false)}
               disabled={loading}
@@ -1641,12 +1681,12 @@ function AdminDashboard() {
                           <div className="flex items-center gap-2">
                             <h4 className="text-xs font-black text-white">{apt.clientName}</h4>
                             <a
-                              href={`https://wa.me/55${apt.clientPhone}`}
+                              href={`https://wa.me/${formatWhatsAppNumber(apt.clientPhone)}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="text-[10px] text-zinc-500 hover:text-green-400 transition-colors font-mono"
                             >
-                              ({apt.clientPhone})
+                              ({formatShortPhone(apt.clientPhone)})
                             </a>
                           </div>
                           <p className="text-xs text-zinc-300 font-semibold mt-1">
@@ -1855,12 +1895,12 @@ function AdminDashboard() {
                           </td>
                           <td className="p-4 font-mono text-zinc-400">
                             <a
-                              href={`https://wa.me/55${client.phone}`}
+                              href={`https://wa.me/${formatWhatsAppNumber(client.phone)}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="hover:text-green-400 transition-colors"
                             >
-                              {client.phone}
+                              {formatShortPhone(client.phone)}
                             </a>
                           </td>
                           <td className="p-4 text-zinc-500">
@@ -1869,7 +1909,7 @@ function AdminDashboard() {
                           <td className="p-4 text-right">
                             <div className="flex items-center justify-end gap-2">
                               <a
-                                href={`https://wa.me/55${client.phone}?text=${encodeURIComponent(
+                                href={`https://wa.me/${formatWhatsAppNumber(client.phone)}?text=${encodeURIComponent(
                                   `Olá ${client.name}! Tudo bem? Entramos em contato pela Clínica${shopName ? ` *${shopName.toUpperCase()}*` : ""}.`
                                 )}`}
                                 target="_blank"
@@ -2064,20 +2104,27 @@ function AdminDashboard() {
           {/* TAB 5: GERENCIAR ESPECIALISTAS */}
           {activeTab === "barbeiros" && (
             <div className="space-y-4">
-              <div className="flex justify-between items-center glass-card rounded-2xl p-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card rounded-2xl p-4">
                 <div>
-                  <h2 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">
-                    Gerenciador de Especialistas ({barbers.length}/{MAX_PROFESSIONALS})
-                  </h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">
+                      Gerenciador de Especialistas
+                    </h2>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-black border ${
+                        barbers.length >= MAX_PROFESSIONALS
+                          ? "bg-red-500/15 text-red-400 border-red-500/30"
+                          : "bg-amber-500/15 text-amber-400 border-amber-500/30"
+                      }`}
+                    >
+                      {barbers.length}/{MAX_PROFESSIONALS}
+                    </span>
+                  </div>
                   <p className="text-[11px] text-zinc-500 mt-0.5">Adicione, edite ou remova profissionais da sua clínica (até {MAX_PROFESSIONALS} especialistas).</p>
                 </div>
-                {!showBarberForm && (
+                {!showBarberForm && barbers.length < MAX_PROFESSIONALS && (
                   <button
                     onClick={() => {
-                      if (barbers.length >= MAX_PROFESSIONALS) {
-                        toast.error(`Limite máximo de ${MAX_PROFESSIONALS} especialistas atingido! Se precisar de mais, entre em contato com o suporte.`);
-                        return;
-                      }
                       setEditingBarber(null);
                       setDraftBarberId(`b_${Date.now()}`);
                       setBarberName("");
@@ -2091,7 +2138,7 @@ function AdminDashboard() {
                       setBarberBlockedDates("");
                       setShowBarberForm(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-4 py-2.5 text-xs font-bold transition-all shadow shadow-amber-500/10 cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-4 py-2.5 text-xs font-bold transition-all shadow shadow-amber-500/10 cursor-pointer shrink-0"
                   >
                     <Plus className="h-4 w-4" /> Novo Especialista
                   </button>
@@ -2149,86 +2196,87 @@ function AdminDashboard() {
                     </div>
                   </div>
 
-                  {/* Upload leve da Foto do Especialista (sem campo de URL) */}
+                  {/* Upload leve da Foto do Especialista — cartão centralizado (300×300 WebP quadrado, sem campo de URL) */}
                   <div className="pt-1">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block mb-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block mb-2">
                       Foto do Especialista (Upload Leve - Opcional)
                     </label>
-                    <div className="flex flex-col sm:flex-row items-center gap-3">
-                      <div className="w-16 h-16 aspect-square rounded-full overflow-hidden border-2 border-amber-500/50 bg-zinc-950 flex items-center justify-center shrink-0">
+                    <div className="rounded-2xl bg-zinc-950/90 border border-amber-500/25 p-5 flex flex-col items-center text-center gap-3">
+                      <div className="w-20 h-20 aspect-square rounded-full overflow-hidden border-2 border-amber-500/60 bg-zinc-900 flex items-center justify-center shrink-0 shadow-lg">
                         {barberAvatar ? (
                           <img src={barberAvatar} alt="Preview" className="w-full h-full object-cover object-center" />
                         ) : (
-                          <ImageIcon className="h-6 w-6 text-zinc-600" />
+                          <ImageIcon className="h-7 w-7 text-zinc-600" />
                         )}
                       </div>
-                      <label className="flex-1 w-full rounded-xl bg-zinc-950 border-2 border-dashed border-amber-500/30 px-4 py-3 text-center cursor-pointer hover:border-amber-500 hover:bg-zinc-900/50 transition-all">
-                        <input
-                          type="file"
-                          accept="image/*"
-                          disabled={uploadingBarberPhoto}
-                          className="sr-only"
-                          onChange={async (e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = "";
-                            if (!file) return;
-                            if (!file.type.startsWith("image/")) {
-                              toast.error("Por favor, selecione uma imagem válida.");
-                              return;
-                            }
-                            if (file.size > 5 * 1024 * 1024) {
-                              toast.error("A imagem deve ter no máximo 5MB.");
-                              return;
-                            }
-                            setUploadingBarberPhoto(true);
-                            const toastId = toast.loading("Comprimindo e enviando foto...");
-                            try {
-                              const optimizedBlob = await compressImageFile(file, 300, 0.78);
-                              const localUser = getCurrentUser();
-                              const sessionUser = isSupabaseConfigured
-                                ? (await supabase.auth.getSession()).data.session?.user?.email
-                                : null;
-                              const tenantEmail = sessionUser || localUser?.email || "default";
-                              const targetId = editingBarber?.id || draftBarberId || `b_${Date.now()}`;
-                              if (!editingBarber && !draftBarberId) setDraftBarberId(targetId);
-
-                              const blobUrl = URL.createObjectURL(optimizedBlob);
-                              try {
-                                const publicUrl = await uploadBarberAvatarToSupabase(blobUrl, tenantEmail, targetId);
-                                if (publicUrl) {
-                                  setBarberAvatar(publicUrl);
-                                  toast.success("Foto enviada com sucesso (~15KB WebP)!", { id: toastId });
-                                } else {
-                                  toast.error("Falha no upload da foto. Verifique o bucket no Supabase.", { id: toastId });
-                                }
-                              } finally {
-                                URL.revokeObjectURL(blobUrl);
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-zinc-950 border border-amber-500/40 px-4 py-2 text-xs font-black transition-all cursor-pointer active:scale-95">
+                          <input
+                            type="file"
+                            accept="image/*"
+                            disabled={uploadingBarberPhoto}
+                            className="sr-only"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!file) return;
+                              if (!file.type.startsWith("image/")) {
+                                toast.error("Por favor, selecione uma imagem válida.");
+                                return;
                               }
-                            } catch (err) {
-                              console.error(err);
-                              toast.error("Erro ao processar/enviar foto.", { id: toastId });
-                            } finally {
-                              setUploadingBarberPhoto(false);
-                            }
-                          }}
-                        />
-                        <div className="flex flex-col items-center gap-1">
-                          <Upload className="h-4 w-4 text-amber-400" />
-                          <span className="text-xs font-bold text-amber-400">
-                            {uploadingBarberPhoto ? "Enviando foto..." : barberAvatar ? "Clique para trocar a foto" : "Clique para enviar a foto do especialista"}
-                          </span>
-                          <span className="text-[9px] text-zinc-500">Auto-comprime para 300px WebP (~15KB) • substitui a anterior</span>
-                        </div>
-                      </label>
-                      {barberAvatar && (
-                        <button
-                          type="button"
-                          onClick={() => setBarberAvatar("")}
-                          className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-[10px] font-bold text-zinc-400 hover:text-red-400 hover:border-red-500/30 transition-colors cursor-pointer shrink-0"
-                        >
-                          Remover foto
-                        </button>
-                      )}
+                              if (file.size > 5 * 1024 * 1024) {
+                                toast.error("A imagem deve ter no máximo 5MB.");
+                                return;
+                              }
+                              setUploadingBarberPhoto(true);
+                              const toastId = toast.loading("Comprimindo e enviando foto...");
+                              try {
+                                const optimizedBlob = await compressImageFile(file, 300, 0.78, true);
+                                const localUser = getCurrentUser();
+                                const sessionUser = isSupabaseConfigured
+                                  ? (await supabase.auth.getSession()).data.session?.user?.email
+                                  : null;
+                                const tenantEmail = sessionUser || localUser?.email || "default";
+                                const targetId = editingBarber?.id || draftBarberId || `b_${Date.now()}`;
+                                if (!editingBarber && !draftBarberId) setDraftBarberId(targetId);
+
+                                const blobUrl = URL.createObjectURL(optimizedBlob);
+                                try {
+                                  const publicUrl = await uploadBarberAvatarToSupabase(blobUrl, tenantEmail, targetId);
+                                  if (publicUrl) {
+                                    setBarberAvatar(publicUrl);
+                                    toast.success("Foto enviada com sucesso (300×300 WebP)!", { id: toastId });
+                                  } else {
+                                    toast.error("Falha no upload da foto. Verifique o bucket no Supabase.", { id: toastId });
+                                  }
+                                } finally {
+                                  URL.revokeObjectURL(blobUrl);
+                                }
+                              } catch (err) {
+                                console.error(err);
+                                toast.error("Erro ao processar/enviar foto.", { id: toastId });
+                              } finally {
+                                setUploadingBarberPhoto(false);
+                              }
+                            }}
+                          />
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>{uploadingBarberPhoto ? "Enviando..." : barberAvatar ? "Trocar Foto" : "Enviar Foto"}</span>
+                        </label>
+                        {barberAvatar && (
+                          <button
+                            type="button"
+                            onClick={() => setBarberAvatar("")}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white px-4 py-2 text-xs font-bold transition-all cursor-pointer active:scale-95"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Excluir Foto
+                          </button>
+                        )}
+                      </div>
+                      <span className="text-[10px] text-zinc-500">
+                        Auto-comprime para 300×300 WebP (~15KB) • substitui a anterior sem ocupar espaço extra
+                      </span>
                     </div>
                   </div>
 
@@ -2388,17 +2436,19 @@ function AdminDashboard() {
                         />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <h4 className="text-xs font-black text-white uppercase tracking-wider">{barber.name}</h4>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <span className="text-[10px] text-zinc-500 font-bold">Especialista</span>
-                          <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[9px] font-black text-emerald-400">
+                        <div className="mb-0.5">
+                          <span className="inline-block rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[9px] font-black text-emerald-400">
                             Comissão: {barber.commissionRate ?? 100}%
                           </span>
+                        </div>
+                        <h4 className="text-xs font-black text-white uppercase tracking-wider truncate">{barber.name}</h4>
+                        <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                          <span className="text-[10px] text-zinc-500 font-bold shrink-0">Especialista</span>
                           {barber.phone && (
                             <>
-                              <span className="text-[10px] text-zinc-600">•</span>
-                              <span className="text-[10px] text-zinc-400 font-mono font-bold">
-                                {barber.phone.length === 13 ? `+${barber.phone.substring(0, 2)} (${barber.phone.substring(2, 4)}) ${barber.phone.substring(4, 9)}-${barber.phone.substring(9)}` : barber.phone}
+                              <span className="text-[10px] text-zinc-600 shrink-0">•</span>
+                              <span className="text-[10px] text-zinc-400 font-mono font-bold truncate">
+                                {formatShortPhone(barber.phone)}
                               </span>
                             </>
                           )}
@@ -2406,10 +2456,10 @@ function AdminDashboard() {
                         
                         {/* Exibição da Escala/Horários */}
                         <div className="text-[10px] text-zinc-500 mt-1.5 space-y-0.5 font-medium">
-                          <p>
+                          <p className="truncate">
                             🕒 Turno: <span className="text-amber-500 font-semibold">{barber.startTime || "08:00"} - {barber.endTime || "19:00"}</span>
                           </p>
-                          <p>
+                          <p className="truncate">
                             📅 Dias: <span className="text-zinc-300 font-semibold">
                               {barber.workDays && barber.workDays.length > 0
                                 ? barber.workDays.map((d) => weekdaysList.find((w) => w.value === d)?.label).join(", ")
@@ -2417,7 +2467,7 @@ function AdminDashboard() {
                             </span>
                           </p>
                           {barber.blockedDates && barber.blockedDates.length > 0 && (
-                            <p>
+                            <p className="truncate">
                               🚫 Folgas: <span className="text-red-400 font-semibold">{barber.blockedDates.join(", ")}</span>
                             </p>
                           )}
@@ -2515,26 +2565,32 @@ function AdminDashboard() {
                         placeholder="Ex: doctorcorpo-estetica"
                         className="w-full rounded-xl bg-zinc-950/90 px-4 py-3 text-sm font-mono text-amber-300 placeholder:text-zinc-655 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.25)] focus:ring-amber-400 focus:outline-none transition-all mt-1.5"
                       />
-                      <p className="text-[10px] text-zinc-500 mt-1.5 leading-relaxed">
-                        {shopSlug ? (
-                          <>
-                            Seu link ficará:{" "}
-                            <span className="font-mono text-amber-400">
-                              {typeof window !== "undefined" ? window.location.origin : "https://doctorcorpogo.netlify.app"}/client?t={shopSlug}
-                            </span>{" "}
-                            (links antigos com e-mail continuam funcionando).
-                          </>
-                        ) : (
-                          "Use letras minúsculas, números e hífens. Se deixar em branco, o link continuará usando o prefixo do seu e-mail."
-                        )}
-                      </p>
+                      {shopSlug ? (
+                        <div className="mt-2 rounded-xl bg-zinc-950/80 border border-amber-500/25 px-3 py-2 text-[11px] font-mono text-amber-400 break-all">
+                          <span className="text-zinc-500 font-sans font-bold uppercase text-[9px] mr-1.5">Preview:</span>
+                          {typeof window !== "undefined" ? window.location.origin : "https://doctorcorpogo.netlify.app"}/client?t={shopSlug}
+                        </div>
+                      ) : (
+                        <p className="text-[10px] text-zinc-500 mt-1.5 leading-relaxed">
+                          Use letras minúsculas, números e hífens. Se deixar em branco, o link continuará usando o prefixo do seu e-mail (links antigos continuam funcionando).
+                        </p>
+                      )}
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Foto / Logotipo da Clínica</label>
-                      <div className="space-y-2 mt-1.5">
-                        <div className="flex items-center gap-2">
-                          <label className="flex-1 rounded-xl bg-zinc-950 border-2 border-dashed border-amber-500/30 px-4 py-3 text-center cursor-pointer hover:border-amber-500 hover:bg-zinc-900/50 transition-all">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block mb-2">
+                        Foto / Logotipo da Clínica
+                      </label>
+                      <div className="rounded-2xl bg-zinc-950/90 border border-amber-500/25 p-5 flex flex-col items-center text-center gap-3">
+                        <div className="w-20 h-20 aspect-square rounded-full overflow-hidden border-2 border-amber-500 bg-zinc-900 flex items-center justify-center shrink-0 shadow-lg">
+                          {shopLogoUrl.trim() ? (
+                            <img src={shopLogoUrl} alt="Logo Clínica" className="w-full h-full object-cover object-center" />
+                          ) : (
+                            <BarberGoLogo className="w-20 h-20 scale-110" animate={false} />
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-400 hover:text-zinc-950 border border-amber-500/40 px-4 py-2 text-xs font-black transition-all cursor-pointer active:scale-95">
                             <input
                               type="file"
                               accept="image/*"
@@ -2578,7 +2634,7 @@ function AdminDashboard() {
                                         logoUrl: publicUrl,
                                       });
                                     }
-                                    toast.success("Imagem enviada e salva com sucesso!", { id: toastId });
+                                    toast.success("Logo enviada e salva com sucesso!", { id: toastId });
                                   } else {
                                     toast.error("Falha no upload. Tente novamente.", { id: toastId });
                                   }
@@ -2588,15 +2644,44 @@ function AdminDashboard() {
                                 }
                               }}
                             />
-                            <div className="flex flex-col items-center gap-1">
-                              <Upload className="h-5 w-5 text-amber-400" />
-                              <span className="text-xs font-bold text-amber-400">Clique ou arraste para enviar</span>
-                              <span className="text-[9px] text-zinc-500">Auto-redimensiona para 400px (WebP 80%)</span>
-                            </div>
+                            <Upload className="h-3.5 w-3.5" />
+                            <span>{shopLogoUrl.trim() ? "Trocar Logo" : "Enviar Logo"}</span>
                           </label>
+                          {shopLogoUrl.trim() && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const toastId = toast.loading("Removendo logo...");
+                                try {
+                                  const localUser = getCurrentUser();
+                                  const sessionUser = isSupabaseConfigured
+                                    ? (await supabase.auth.getSession()).data.session?.user?.email
+                                    : null;
+                                  const tenantEmail = sessionUser || localUser?.email || "default";
+                                  setShopLogoUrl("");
+                                  if (shopName.trim()) {
+                                    await updateBarberShopProfile({
+                                      tenantId: tenantEmail,
+                                      name: shopName,
+                                      slug: sanitizeSlug(shopSlug) || undefined,
+                                      logoUrl: undefined,
+                                    });
+                                  }
+                                  toast.success("Logo removida!", { id: toastId });
+                                } catch (err) {
+                                  console.error(err);
+                                  toast.error("Erro ao remover logo.", { id: toastId });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 hover:bg-red-500 text-red-400 hover:text-white px-4 py-2 text-xs font-bold transition-all cursor-pointer active:scale-95"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Remover
+                            </button>
+                          )}
                         </div>
-                        <p className="text-[10px] text-zinc-500 leading-relaxed font-semibold">
-                          Ao enviar, a foto é salva automaticamente e usada no topo do app e na prévia do WhatsApp quando o link de agendamento for enviado!
+                        <p className="text-[10px] text-zinc-500 leading-relaxed max-w-sm">
+                          Auto-redimensiona para 400px (WebP 80%) e salva automaticamente ao enviar ou remover. Usada no topo do app, no ícone instalado e na prévia do WhatsApp!
                         </p>
                       </div>
                     </div>

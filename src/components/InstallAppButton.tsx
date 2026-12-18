@@ -43,7 +43,7 @@ export function InstallAppButton({ clinicName }: { clinicName?: string }) {
       try {
         const choice = await deferredPrompt.userChoice;
         if (choice?.outcome === "accepted") setDeferredPrompt(null);
-      } catch (e) {}
+      } catch (e) { }
     } else {
       setShowHelp(true);
     }
@@ -83,14 +83,10 @@ export function InstallAppButton({ clinicName }: { clinicName?: string }) {
                 </li>
                 <li className="flex gap-2.5">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500 text-zinc-950 text-xs font-black">2</span>
-                  <span>Toque em <strong>“Ver mais”</strong>.</span>
+                  <span>Toque na opção <strong>“Ver mais”</strong> e depois em <strong>“Adicionar à Tela de Início”</strong>.</span>
                 </li>
                 <li className="flex gap-2.5">
                   <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500 text-zinc-950 text-xs font-black">3</span>
-                  <span>Toque em <strong>“Adicionar à Tela de Início”</strong>.</span>
-                </li>
-                <li className="flex gap-2.5">
-                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-500 text-zinc-950 text-xs font-black">4</span>
                   <span>Toque em <strong>Adicionar</strong>. Pronto: o ícone será a foto da clínica.</span>
                 </li>
               </ol>
