@@ -4,7 +4,7 @@ import { ShieldAlert, ArrowLeft, Loader2, Phone, User, Mail, Lock } from "lucide
 import { BarberGoLogo } from "../components/ui/logo";
 import { InstallAppButton } from "../components/InstallAppButton";
 import { toast } from "sonner";
-import { getCurrentUser, setCurrentUser, addClient, logout, getBarberShopProfile, getClinicPngMirror } from "../lib/db";
+import { getCurrentUser, setCurrentUser, addClient, logout, getBarberShopProfile, getClinicPngMirror, getLogoVersionToken } from "../lib/db";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 
 import { updatePageMeta, DEFAULT_OG_IMAGE } from "../lib/meta";
@@ -72,7 +72,9 @@ export const Route = createFileRoute("/login")({
         { rel: "canonical", href: "https://doctorcorpogo.netlify.app/login" },
         {
           rel: "manifest",
-          href: profile ? `/manifest.webmanifest?t=${encodeURIComponent(profile.tenantId)}` : "/manifest.json",
+          href: profile
+            ? `/manifest.webmanifest?t=${encodeURIComponent(profile.slug || profile.tenantId)}${getLogoVersionToken(profile.logoUrl) ? `&v=${encodeURIComponent(getLogoVersionToken(profile.logoUrl))}` : ""}`
+            : "/manifest.json",
         },
         ...(profile?.logoUrl ? [
           { rel: "preload", as: "image", href: mirrorUrl || logoUrl, fetchPriority: "high" },

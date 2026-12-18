@@ -17,6 +17,7 @@ import {
   Sliders,
   Calendar,
   Layers,
+  ChevronLeft,
   ChevronRight,
   TrendingDown,
   UserCheck,
@@ -29,6 +30,7 @@ import {
   Store,
   Upload,
   Image as ImageIcon,
+  Link2,
 } from "lucide-react";
 import { updatePageMeta } from "../lib/meta";
 import {
@@ -48,9 +50,15 @@ import {
   setCurrentUser,
   logout,
   getAppointments,
+  addAppointment,
   getClients,
   getServices,
   getDashboardStats,
+  calculateBarberMonthlyPerformance,
+  getAppointmentDurationMinutes,
+  isSlotAvailable,
+  findClientConflict,
+  sanitizeSlug,
   updateAppointmentStatus,
   deleteAppointment,
   addService,
@@ -64,6 +72,8 @@ import {
   updateBarber,
   deleteBarber,
   Barber,
+  MAX_PROFESSIONALS,
+  type PublicOccupiedSlot,
   resetLocalDB,
   addClient,
   updateClient,
@@ -74,6 +84,7 @@ import {
   getBarberShopProfile,
   updateBarberShopProfile,
   uploadLogoToSupabase,
+  uploadBarberAvatarToSupabase,
   type BarberShopProfile,
   type SubscriptionCheck,
   DEFAULT_WORK_HOURS,
@@ -96,6 +107,56 @@ const hourOptions = [
   "12:00", "12:30", "13:00", "13:30", "14:00", "14:30", "15:00", "15:30",
   "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00"
 ];
+
+// Helper compartilhado de compressão leve no navegador (WebP) para logo da clínica e fotos dos especialistas
+const compressImageFile = (file: File, maxSize: number, quality: number): Promise<Blob> => {
+  return new Promise<Blob>((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        let { width, height } = img;
+        if (width > height) {
+          if (width > maxSize) {
+            height = Math.round((height * maxSize) / width);
+            width = maxSize;
+          }
+        } else {
+          if (height > maxSize) {
+            width = Math.round((width * maxSize) / height);
+            height = maxSize;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          return reject(new Error("Canvas context failed"));
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (blob) resolve(blob);
+            else reject(new Error("Compression failed"));
+          },
+          "image/webp",
+          quality
+        );
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Image load failed"));
+    };
+    img.src = objectUrl;
+  });
+};
 
 function WhatsAppIcon({ className }: { className?: string }) {
   return (
@@ -151,12 +212,30 @@ function AdminDashboard() {
   // States for Barber Shop Profile
   const [shopProfile, setShopProfile] = useState<BarberShopProfile | null>(null);
   const [shopName, setShopName] = useState("");
+  const [shopSlug, setShopSlug] = useState("");
   const [shopLogoUrl, setShopLogoUrl] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
+
+  // Month selector for Bruto vs Líquido performance chart
+  const [perfMonthDate, setPerfMonthDate] = useState<{ year: number; month: number }>(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() };
+  });
 
   // Search filters
   const [clientSearch, setClientSearch] = useState("");
   const [agendaFilter, setAgendaFilter] = useState<"all" | "pending" | "completed" | "cancelled">("all");
+
+  // Manual appointment (encaixe) form state
+  const [showManualAptForm, setShowManualAptForm] = useState(false);
+  const [manualSelectedClientId, setManualSelectedClientId] = useState("");
+  const [manualClientName, setManualClientName] = useState("");
+  const [manualClientPhone, setManualClientPhone] = useState("");
+  const [manualServiceId, setManualServiceId] = useState("");
+  const [manualBarberId, setManualBarberId] = useState("");
+  const [manualDate, setManualDate] = useState("");
+  const [manualTime, setManualTime] = useState("");
+  const [savingManualApt, setSavingManualApt] = useState(false);
 
   // Edit/Add service form state
   const [showServiceForm, setShowServiceForm] = useState(false);
@@ -168,9 +247,12 @@ function AdminDashboard() {
   // Edit/Add barber form state
   const [showBarberForm, setShowBarberForm] = useState(false);
   const [editingBarber, setEditingBarber] = useState<Barber | null>(null);
+  const [draftBarberId, setDraftBarberId] = useState("");
   const [barberName, setBarberName] = useState("");
   const [barberAvatar, setBarberAvatar] = useState("");
   const [barberPhone, setBarberPhone] = useState("");
+  const [barberCommissionRate, setBarberCommissionRate] = useState<string>("100");
+  const [uploadingBarberPhoto, setUploadingBarberPhoto] = useState(false);
   const [barberWorkDays, setBarberWorkDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
   const [barberStartTime, setBarberStartTime] = useState("08:00");
   const [barberEndTime, setBarberEndTime] = useState("19:00");
@@ -257,6 +339,7 @@ function AdminDashboard() {
         updatePageMeta(prof);
         if (!isSilent) {
           setShopName(prof.name);
+          setShopSlug(prof.slug || "");
           setShopLogoUrl(prof.logoUrl || "");
         }
       }
@@ -408,9 +491,11 @@ function AdminDashboard() {
       return;
     }
 
-    const defaultAvatar = "https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&h=150&fit=crop&crop=face";
+    const defaultAvatar = "https://images.unsplash.com/photo-1559839734-2b71ea197ec2?w=150&h=150&fit=crop&crop=face";
     const avatarUrl = barberAvatar.trim() || defaultAvatar;
     const cleanPhone = barberPhone.replace(/\D/g, "");
+    const rawCommission = Number(barberCommissionRate);
+    const commissionRate = isNaN(rawCommission) ? 100 : Math.min(100, Math.max(0, rawCommission));
 
     const parsedBlocked = barberBlockedDates
       .split(",")
@@ -454,6 +539,7 @@ function AdminDashboard() {
           name: barberName,
           avatar: avatarUrl,
           phone: cleanPhone || undefined,
+          commissionRate,
           workDays: barberWorkDays,
           startTime: barberStartTime,
           endTime: barberEndTime,
@@ -462,15 +548,17 @@ function AdminDashboard() {
         });
         setEditingBarber(null);
       } else {
-        if (barbers.length >= 5) {
-          toast.error("Limite máximo de 5 profissionais atingido! Se precisar de mais, entre em contato com o suporte.");
+        if (barbers.length >= MAX_PROFESSIONALS) {
+          toast.error(`Limite máximo de ${MAX_PROFESSIONALS} especialistas atingido! Se precisar de mais, entre em contato com o suporte.`);
           setLoading(false);
           return;
         }
         await addBarber({
+          id: draftBarberId || `b_${Date.now()}`,
           name: barberName,
           avatar: avatarUrl,
           phone: cleanPhone || undefined,
+          commissionRate,
           workDays: barberWorkDays,
           startTime: barberStartTime,
           endTime: barberEndTime,
@@ -479,9 +567,11 @@ function AdminDashboard() {
         });
       }
 
+      setDraftBarberId("");
       setBarberName("");
       setBarberAvatar("");
       setBarberPhone("");
+      setBarberCommissionRate("100");
       setBarberWorkDays([1, 2, 3, 4, 5, 6]);
       setBarberStartTime("08:00");
       setBarberEndTime("19:00");
@@ -497,15 +587,60 @@ function AdminDashboard() {
 
   const handleEditBarberClick = (barber: Barber) => {
     setEditingBarber(barber);
+    setDraftBarberId(barber.id);
     setBarberName(barber.name);
     setBarberAvatar(barber.avatar);
     setBarberPhone(barber.phone || "");
+    setBarberCommissionRate(String(barber.commissionRate ?? 100));
     setBarberWorkDays(barber.workDays || [1, 2, 3, 4, 5, 6]);
     setBarberStartTime(barber.startTime || "08:00");
     setBarberEndTime(barber.endTime || "19:00");
     setBarberWorkHours(barber.workHours || DEFAULT_WORK_HOURS);
     setBarberBlockedDates((barber.blockedDates || []).join(", "));
     setShowBarberForm(true);
+  };
+
+  const handleManualAptSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanPhone = manualClientPhone.replace(/\D/g, "");
+    if (!manualClientName.trim() || cleanPhone.length < 10) {
+      toast.error("Preencha o nome e um WhatsApp válido com DDD.");
+      return;
+    }
+    const chosenService = services.find((s) => s.id === manualServiceId);
+    const chosenBarber = barbers.find((b) => b.id === manualBarberId);
+    if (!chosenService || !chosenBarber || !manualDate || !manualTime) {
+      toast.error("Selecione procedimento, especialista, data e horário.");
+      return;
+    }
+
+    setSavingManualApt(true);
+    try {
+      await addAppointment({
+        clientId: manualSelectedClientId || `c_${cleanPhone}`,
+        clientName: manualClientName.trim(),
+        clientPhone: cleanPhone,
+        serviceId: chosenService.id,
+        serviceName: chosenService.name,
+        price: chosenService.price,
+        barberId: chosenBarber.id,
+        barberName: chosenBarber.name,
+        date: manualDate,
+        time: manualTime,
+      });
+
+      setManualSelectedClientId("");
+      setManualClientName("");
+      setManualClientPhone("");
+      setManualTime("");
+      setShowManualAptForm(false);
+      await loadAllData();
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || "Erro ao registrar agendamento.");
+    } finally {
+      setSavingManualApt(false);
+    }
   };
 
   const handleDeleteBarberClick = async (id: string) => {
@@ -706,6 +841,38 @@ function AdminDashboard() {
   }
 
   const isMasterAdmin = session?.email === "gleidmircristino@hotmail.com";
+
+  // Identificador público da clínica para compartilhamento (slug amigável ou prefixo do e-mail)
+  const publicTenantSlug = shopProfile?.slug?.trim() || (session?.email ? session.email.split("@")[0] : "default");
+  const getClientShareUrl = (useFreshTimestamp = false) => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://doctorcorpogo.netlify.app";
+    if (useFreshTimestamp) {
+      return `${origin}/client?t=${encodeURIComponent(publicTenantSlug)}&v=${Date.now()}`;
+    }
+    const cleanLogo = shopLogoUrl ? shopLogoUrl.replace(/[^a-zA-Z0-9]/g, "").slice(-8) : "";
+    const logoVersion = cleanLogo ? `&v=${cleanLogo}` : "";
+    return `${origin}/client?t=${encodeURIComponent(publicTenantSlug)}${logoVersion}`;
+  };
+
+  // Fechamento mensal real por especialista (Bruto x Líquido)
+  const monthlyPerf = calculateBarberMonthlyPerformance(
+    appointments,
+    barbers,
+    perfMonthDate.year,
+    perfMonthDate.month
+  );
+
+  const handlePrevPerfMonth = () => {
+    setPerfMonthDate((prev) =>
+      prev.month === 0 ? { year: prev.year - 1, month: 11 } : { year: prev.year, month: prev.month - 1 }
+    );
+  };
+
+  const handleNextPerfMonth = () => {
+    setPerfMonthDate((prev) =>
+      prev.month === 11 ? { year: prev.year + 1, month: 0 } : { year: prev.year, month: prev.month + 1 }
+    );
+  };
 
   if (subCheck?.status === "expired" && !isMasterAdmin) {
     const planType = !subCheck?.plan || (subCheck.plan as string) === "gratuito" ? "gratuito" :
@@ -926,17 +1093,18 @@ function AdminDashboard() {
                     Compartilhe este link com seus clientes nas redes sociais ou WhatsApp para que eles agendem sozinhos:
                   </p>
                   <p className="text-[11px] font-mono text-zinc-500 mt-1 select-all break-all">
-                    {typeof window !== "undefined" ? `${window.location.origin}/client?t=${session?.email ? session.email.split("@")[0] : "default"}${shopLogoUrl ? `&v=${shopLogoUrl.replace(/[^a-zA-Z0-9]/g, "").slice(-8)}` : ""}` : ""}
+                    {typeof window !== "undefined" ? getClientShareUrl(false) : ""}
                   </p>
+                  {!shopProfile?.slug && (
+                    <p className="text-[10px] text-zinc-500">
+                      Dica: você pode criar um link amigável personalizado sem expor seu e-mail na aba <strong className="text-amber-400">Minha Clínica</strong>.
+                    </p>
+                  )}
                 </div>
                 <div className="flex gap-2 w-full md:w-auto shrink-0">
                   <button
                     onClick={() => {
-                      const cleanTenant = session?.email ? session.email.split("@")[0] : "default";
-                      const cleanLogo = shopLogoUrl ? shopLogoUrl.replace(/[^a-zA-Z0-9]/g, "").slice(-8) : "";
-                      const logoVersion = cleanLogo ? `&v=${cleanLogo}` : "";
-                      const url = `${window.location.origin}/client?t=${cleanTenant}${logoVersion}`;
-                      navigator.clipboard.writeText(url);
+                      navigator.clipboard.writeText(getClientShareUrl(false));
                       toast.success("Link de agendamento copiado com sucesso!");
                     }}
                     className="flex-1 md:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-4 py-2.5 text-xs font-bold transition-all shadow shadow-amber-500/10 cursor-pointer active:scale-95"
@@ -946,8 +1114,8 @@ function AdminDashboard() {
                   <a
                     href={`https://wa.me/?text=${encodeURIComponent(
                       shopName
-                        ? `Olá! Agende sua avaliação na clínica: *${shopName.toUpperCase()}* online pelo link: ${typeof window !== "undefined" ? window.location.origin : ""}/client?t=${session?.email ? session.email.split("@")[0] : "default"}&v=${Date.now()}`
-                        : `Olá! Agende sua avaliação na nossa clínica online pelo link: ${typeof window !== "undefined" ? window.location.origin : ""}/client?t=${session?.email ? session.email.split("@")[0] : "default"}&v=${Date.now()}`
+                        ? `Olá! Agende sua avaliação na clínica: *${shopName.toUpperCase()}* online pelo link: ${getClientShareUrl(true)}`
+                        : `Olá! Agende sua avaliação na nossa clínica online pelo link: ${getClientShareUrl(true)}`
                     )}`}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -1010,22 +1178,107 @@ function AdminDashboard() {
                     </div>
                   </div>
 
-                  {/* Barber Performance Chart */}
-                  <div className="glass-card rounded-2xl p-5 min-w-0 overflow-hidden hover:glow-emerald-sm transition-all duration-300">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-4">Desempenho por Especialista (Faturamento)</h3>
-                    <div className="h-64 min-w-0 overflow-hidden">
+                  {/* Barber Performance Chart (Bruto vs Líquido - Fechamento Mensal Real) */}
+                  <div className="glass-card rounded-2xl p-5 min-w-0 overflow-hidden hover:glow-emerald-sm transition-all duration-300 flex flex-col justify-between">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+                      <div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                          Desempenho por Especialista (Bruto vs Líquido)
+                        </h3>
+                        <p className="text-[10px] text-zinc-500 font-semibold mt-0.5">
+                          Fechamento: {monthlyPerf.startDateLabel} a {monthlyPerf.endDateLabel}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 self-start sm:self-center bg-zinc-950/90 border border-zinc-800 rounded-xl px-2 py-1">
+                        <button
+                          type="button"
+                          onClick={handlePrevPerfMonth}
+                          className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                          title="Mês anterior"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="text-[11px] font-black text-amber-400 min-w-[68px] text-center uppercase">
+                          {monthlyPerf.shortMonthLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleNextPerfMonth}
+                          className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                          title="Próximo mês"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-4 text-[10px] font-bold mb-2">
+                      <span className="inline-flex items-center gap-1.5 text-amber-400">
+                        <span className="h-2.5 w-2.5 rounded-sm bg-amber-500" />
+                        Bruto (Produzido)
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                        <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                        Líquido (A Receber)
+                      </span>
+                    </div>
+
+                    <div className="h-56 min-w-0 overflow-hidden">
                       <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={stats.barberPerformance} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+                        <BarChart data={monthlyPerf.items} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
                           <XAxis dataKey="name" stroke="#71717a" fontSize={9} tickLine={false} interval={0} />
                           <YAxis stroke="#71717a" fontSize={10} tickLine={false} axisLine={false} />
                           <Tooltip
                             contentStyle={{ backgroundColor: "#18181b", borderColor: "#27272a", borderRadius: "12px", fontSize: "11px" }}
                             labelClassName="font-bold text-white"
+                            formatter={(value: any, name: any) => [formatPrice(Number(value) || 0), name]}
                           />
-                          <Bar dataKey="faturamento" fill="#f59e0b" radius={[4, 4, 0, 0]} name="Faturamento (R$)" />
+                          <Bar dataKey="bruto" fill="#f59e0b" radius={[4, 4, 0, 0]} name="Bruto (Produzido)" />
+                          <Bar dataKey="liquido" fill="#10b981" radius={[4, 4, 0, 0]} name="Líquido (A Receber)" />
                         </BarChart>
                       </ResponsiveContainer>
+                    </div>
+
+                    {/* Resumo por especialista + totais do mês */}
+                    <div className="mt-4 pt-3 border-t border-zinc-800/80 space-y-2">
+                      {monthlyPerf.items.length > 0 && (
+                        <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                          {monthlyPerf.items.map((item) => (
+                            <div
+                              key={item.barberId}
+                              className="flex items-center justify-between gap-2 text-[11px] bg-zinc-950/60 border border-zinc-800/60 rounded-lg px-2.5 py-1.5"
+                            >
+                              <div className="min-w-0 flex items-center gap-1.5">
+                                <span className="font-bold text-white truncate">{item.name}</span>
+                                <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[9px] font-black text-emerald-400 shrink-0">
+                                  {item.commissionRate}%
+                                </span>
+                              </div>
+                              <div className="text-right shrink-0 font-mono text-[10px]">
+                                <span className="text-amber-400 font-bold">{formatPrice(item.bruto)}</span>
+                                <span className="text-zinc-500 mx-1">→</span>
+                                <span className="text-emerald-400 font-black">{formatPrice(item.liquido)}</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-3 gap-2 pt-1">
+                        <div className="rounded-xl bg-zinc-950/80 border border-amber-500/20 p-2 text-center">
+                          <span className="text-[9px] font-bold uppercase text-zinc-500 block">Bruto Mês</span>
+                          <span className="text-xs font-black text-amber-400">{formatPrice(monthlyPerf.totalBruto)}</span>
+                        </div>
+                        <div className="rounded-xl bg-zinc-950/80 border border-emerald-500/20 p-2 text-center">
+                          <span className="text-[9px] font-bold uppercase text-zinc-500 block">Pagar Equipe</span>
+                          <span className="text-xs font-black text-emerald-400">{formatPrice(monthlyPerf.totalLiquido)}</span>
+                        </div>
+                        <div className="rounded-xl bg-zinc-950/80 border border-sky-500/20 p-2 text-center">
+                          <span className="text-[9px] font-bold uppercase text-zinc-500 block">Fica Clínica</span>
+                          <span className="text-xs font-black text-sky-400">{formatPrice(monthlyPerf.totalClinica)}</span>
+                        </div>
+                      </div>
                     </div>
                   </div>
 
@@ -1069,29 +1322,277 @@ function AdminDashboard() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 glass-card rounded-2xl p-4">
                 <div>
                   <h2 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Controle de Horários</h2>
-                  <p className="text-[11px] text-zinc-500 mt-0.5">Gerencie os atendimentos agendados pelos clientes.</p>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">Gerencie os atendimentos agendados pelos clientes ou faça encaixes manuais.</p>
                 </div>
-                
-                {/* Filter Selector */}
-                <div className="flex gap-1.5 rounded-lg bg-zinc-950 p-1 ring-1 ring-zinc-800 self-start sm:self-center">
-                  {[
-                    { id: "all" as const, label: "Todos" },
-                    { id: "pending" as const, label: "Agendados" },
-                    { id: "completed" as const, label: "Realizados" },
-                    { id: "cancelled" as const, label: "Cancelados" },
-                  ].map((f) => (
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {!showManualAptForm && (
                     <button
-                      key={f.id}
-                      onClick={() => setAgendaFilter(f.id)}
-                      className={`rounded px-2.5 py-1.5 text-[10px] font-black transition-all ${
-                        agendaFilter === f.id ? "bg-emerald-gradient text-zinc-950 font-bold shadow-md glow-emerald-sm" : "text-zinc-400 hover:text-white"
-                      }`}
+                      type="button"
+                      onClick={() => {
+                        setManualSelectedClientId("");
+                        setManualClientName("");
+                        setManualClientPhone("");
+                        setManualServiceId(services.find((s) => s.isActive !== false)?.id || "");
+                        setManualBarberId(barbers[0]?.id || "");
+                        setManualDate(todayStr || getLocalTodayStr());
+                        setManualTime("");
+                        setShowManualAptForm(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-3.5 py-2 text-xs font-black transition-all shadow shadow-amber-500/10 cursor-pointer active:scale-95"
                     >
-                      {f.label}
+                      <Plus className="h-4 w-4" /> Novo Agendamento
                     </button>
-                  ))}
+                  )}
+
+                  {/* Filter Selector */}
+                  <div className="flex gap-1.5 rounded-lg bg-zinc-950 p-1 ring-1 ring-zinc-800">
+                    {[
+                      { id: "all" as const, label: "Todos" },
+                      { id: "pending" as const, label: "Agendados" },
+                      { id: "completed" as const, label: "Realizados" },
+                      { id: "cancelled" as const, label: "Cancelados" },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        onClick={() => setAgendaFilter(f.id)}
+                        className={`rounded px-2.5 py-1.5 text-[10px] font-black transition-all cursor-pointer ${
+                          agendaFilter === f.id ? "bg-emerald-gradient text-zinc-950 font-bold shadow-md glow-emerald-sm" : "text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+
+              {/* Manual Appointment (Encaixe) Form */}
+              {showManualAptForm && (() => {
+                const chosenService = services.find((s) => s.id === manualServiceId);
+                const chosenBarber = barbers.find((b) => b.id === manualBarberId);
+                const requestedDuration = chosenService?.duration || 30;
+                const barberHours =
+                  chosenBarber?.workHours && chosenBarber.workHours.length > 0
+                    ? chosenBarber.workHours
+                    : DEFAULT_WORK_HOURS;
+                const occupiedForDate: PublicOccupiedSlot[] = appointments
+                  .filter((a) => a.status !== "cancelled" && a.date === manualDate)
+                  .map((a) => ({
+                    barberId: a.barberId,
+                    date: a.date,
+                    time: a.time,
+                    duration: getAppointmentDurationMinutes(a, services),
+                  }));
+
+                return (
+                  <form
+                    onSubmit={handleManualAptSubmit}
+                    className="glass-card border border-amber-500/20 shadow-lg shadow-amber-500/5 rounded-2xl p-5 space-y-4 animate-in fade-in slide-in-from-top-3 duration-200"
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-2">
+                        <Calendar className="h-4 w-4" />
+                        Novo Agendamento Manual (Encaixe)
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualAptForm(false)}
+                        className="p-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Cliente Cadastrado (Opcional)
+                        </label>
+                        <select
+                          value={manualSelectedClientId}
+                          onChange={(e) => {
+                            const cid = e.target.value;
+                            setManualSelectedClientId(cid);
+                            const found = clients.find((c) => c.id === cid);
+                            if (found) {
+                              setManualClientName(found.name);
+                              setManualClientPhone(found.phone);
+                            }
+                          }}
+                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-3 py-3 text-xs text-white ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
+                        >
+                          <option value="">— Digitar novo cliente —</option>
+                          {clients.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name} ({c.phone})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Nome do Cliente
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={manualClientName}
+                          onChange={(e) => {
+                            setManualClientName(e.target.value);
+                            setManualSelectedClientId("");
+                          }}
+                          placeholder="Ex: Maria Souza"
+                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-4 py-3 text-xs text-amber-300 placeholder:text-zinc-600 ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          WhatsApp (com DDD)
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={manualClientPhone}
+                          onChange={(e) => {
+                            setManualClientPhone(e.target.value.replace(/\D/g, ""));
+                            setManualSelectedClientId("");
+                            setManualTime("");
+                          }}
+                          placeholder="Ex: 62999998888"
+                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-4 py-3 text-xs text-amber-300 placeholder:text-zinc-600 ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Procedimento
+                        </label>
+                        <select
+                          required
+                          value={manualServiceId}
+                          onChange={(e) => {
+                            setManualServiceId(e.target.value);
+                            setManualTime("");
+                          }}
+                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-3 py-3 text-xs text-white ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
+                        >
+                          <option value="">Selecione...</option>
+                          {services
+                            .filter((s) => s.isActive !== false)
+                            .map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({formatDuration(s.duration)} • {formatPrice(s.price)})
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Especialista
+                        </label>
+                        <select
+                          required
+                          value={manualBarberId}
+                          onChange={(e) => {
+                            setManualBarberId(e.target.value);
+                            setManualTime("");
+                          }}
+                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-3 py-3 text-xs text-white ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
+                        >
+                          <option value="">Selecione...</option>
+                          {barbers.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Data
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={manualDate}
+                          onChange={(e) => {
+                            setManualDate(e.target.value);
+                            setManualTime("");
+                          }}
+                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-3 py-3 text-xs text-white ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Horário
+                        </label>
+                        <select
+                          required
+                          value={manualTime}
+                          onChange={(e) => setManualTime(e.target.value)}
+                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-3 py-3 text-xs text-white ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
+                        >
+                          <option value="">Escolha o horário...</option>
+                          {barberHours.map((h) => {
+                            const barberOk =
+                              !manualBarberId ||
+                              !manualDate ||
+                              isSlotAvailable(h, requestedDuration, manualBarberId, manualDate, occupiedForDate);
+                            const clientConflict =
+                              manualClientPhone.replace(/\D/g, "").length >= 10 && manualDate
+                                ? findClientConflict(
+                                    manualClientPhone,
+                                    manualDate,
+                                    h,
+                                    requestedDuration,
+                                    appointments,
+                                    services
+                                  )
+                                : null;
+                            const disabled = !barberOk || !!clientConflict;
+                            const suffix = clientConflict
+                              ? ` (Cliente já tem com ${clientConflict.barberName})`
+                              : !barberOk
+                                ? " (Ocupado)"
+                                : "";
+                            return (
+                              <option key={h} value={h} disabled={disabled}>
+                                {h}
+                                {suffix}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end gap-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowManualAptForm(false)}
+                        className="rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2.5 text-xs font-bold text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingManualApt}
+                        className="rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-6 py-2.5 text-xs font-black transition-all shadow shadow-amber-500/10 cursor-pointer active:scale-95 disabled:opacity-50"
+                      >
+                        {savingManualApt ? "Agendando..." : "Confirmar Agendamento"}
+                      </button>
+                    </div>
+                  </form>
+                );
+              })()}
 
               {/* Appointments List */}
               <div className="space-y-3">
@@ -1533,21 +2034,29 @@ function AdminDashboard() {
             </div>
           )}
 
-          {/* TAB 5: GERENCIAR BARBEIROS */}
+          {/* TAB 5: GERENCIAR ESPECIALISTAS */}
           {activeTab === "barbeiros" && (
             <div className="space-y-4">
               <div className="flex justify-between items-center glass-card rounded-2xl p-4">
                 <div>
-                  <h2 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Gerenciador de Especialistas</h2>
-                  <p className="text-[11px] text-zinc-500 mt-0.5">Adicione, edite ou remova profissionais da sua clínica.</p>
+                  <h2 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">
+                    Gerenciador de Especialistas ({barbers.length}/{MAX_PROFESSIONALS})
+                  </h2>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">Adicione, edite ou remova profissionais da sua clínica (até {MAX_PROFESSIONALS} especialistas).</p>
                 </div>
                 {!showBarberForm && (
                   <button
                     onClick={() => {
+                      if (barbers.length >= MAX_PROFESSIONALS) {
+                        toast.error(`Limite máximo de ${MAX_PROFESSIONALS} especialistas atingido! Se precisar de mais, entre em contato com o suporte.`);
+                        return;
+                      }
                       setEditingBarber(null);
+                      setDraftBarberId(`b_${Date.now()}`);
                       setBarberName("");
                       setBarberAvatar("");
                       setBarberPhone("");
+                      setBarberCommissionRate("100");
                       setBarberWorkDays([1, 2, 3, 4, 5, 6]);
                       setBarberStartTime("08:00");
                       setBarberEndTime("19:00");
@@ -1555,7 +2064,7 @@ function AdminDashboard() {
                       setBarberBlockedDates("");
                       setShowBarberForm(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-4 py-2.5 text-xs font-bold transition-all shadow shadow-amber-500/10"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-4 py-2.5 text-xs font-bold transition-all shadow shadow-amber-500/10 cursor-pointer"
                   >
                     <Plus className="h-4 w-4" /> Novo Especialista
                   </button>
@@ -1581,7 +2090,7 @@ function AdminDashboard() {
                         required
                         value={barberName}
                         onChange={(e) => setBarberName(e.target.value)}
-                        placeholder="Ex: Rafael Silva"
+                        placeholder="Ex: Dra. Mariana Silva"
                         className="w-full rounded-xl bg-zinc-950 mt-1.5 px-4 py-3 text-xs text-amber-300 placeholder:text-zinc-650 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.25)] focus:ring-amber-400 focus:outline-none transition-all"
                       />
                     </div>
@@ -1598,14 +2107,101 @@ function AdminDashboard() {
                     </div>
 
                     <div>
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Foto (URL da Imagem - Opcional)</label>
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Comissão / Ganho (%)</label>
                       <input
-                        type="url"
-                        value={barberAvatar}
-                        onChange={(e) => setBarberAvatar(e.target.value)}
-                        placeholder="Deixe em branco para usar foto padrão"
-                        className="w-full rounded-xl bg-zinc-950 mt-1.5 px-4 py-3 text-xs text-amber-300 placeholder:text-zinc-655 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.25)] focus:ring-amber-400 focus:outline-none transition-all"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={barberCommissionRate}
+                        onChange={(e) => setBarberCommissionRate(e.target.value)}
+                        placeholder="100"
+                        className="w-full rounded-xl bg-zinc-950 mt-1.5 px-4 py-3 text-xs text-emerald-400 font-bold placeholder:text-zinc-655 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.25)] focus:ring-amber-400 focus:outline-none transition-all"
                       />
+                      <p className="text-[9px] text-zinc-500 mt-1">De 0% a 100% (visível apenas no painel da clínica)</p>
+                    </div>
+                  </div>
+
+                  {/* Upload leve da Foto do Especialista (sem campo de URL) */}
+                  <div className="pt-1">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block mb-1.5">
+                      Foto do Especialista (Upload Leve - Opcional)
+                    </label>
+                    <div className="flex flex-col sm:flex-row items-center gap-3">
+                      <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-amber-500/50 bg-zinc-950 flex items-center justify-center shrink-0">
+                        {barberAvatar ? (
+                          <img src={barberAvatar} alt="Preview" className="w-full h-full object-cover" />
+                        ) : (
+                          <ImageIcon className="h-6 w-6 text-zinc-600" />
+                        )}
+                      </div>
+                      <label className="flex-1 w-full rounded-xl bg-zinc-950 border-2 border-dashed border-amber-500/30 px-4 py-3 text-center cursor-pointer hover:border-amber-500 hover:bg-zinc-900/50 transition-all">
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={uploadingBarberPhoto}
+                          className="sr-only"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (!file) return;
+                            if (!file.type.startsWith("image/")) {
+                              toast.error("Por favor, selecione uma imagem válida.");
+                              return;
+                            }
+                            if (file.size > 5 * 1024 * 1024) {
+                              toast.error("A imagem deve ter no máximo 5MB.");
+                              return;
+                            }
+                            setUploadingBarberPhoto(true);
+                            const toastId = toast.loading("Comprimindo e enviando foto...");
+                            try {
+                              const optimizedBlob = await compressImageFile(file, 300, 0.78);
+                              const localUser = getCurrentUser();
+                              const sessionUser = isSupabaseConfigured
+                                ? (await supabase.auth.getSession()).data.session?.user?.email
+                                : null;
+                              const tenantEmail = sessionUser || localUser?.email || "default";
+                              const targetId = editingBarber?.id || draftBarberId || `b_${Date.now()}`;
+                              if (!editingBarber && !draftBarberId) setDraftBarberId(targetId);
+
+                              const blobUrl = URL.createObjectURL(optimizedBlob);
+                              try {
+                                const publicUrl = await uploadBarberAvatarToSupabase(blobUrl, tenantEmail, targetId);
+                                if (publicUrl) {
+                                  setBarberAvatar(publicUrl);
+                                  toast.success("Foto enviada com sucesso (~15KB WebP)!", { id: toastId });
+                                } else {
+                                  toast.error("Falha no upload da foto. Verifique o bucket no Supabase.", { id: toastId });
+                                }
+                              } finally {
+                                URL.revokeObjectURL(blobUrl);
+                              }
+                            } catch (err) {
+                              console.error(err);
+                              toast.error("Erro ao processar/enviar foto.", { id: toastId });
+                            } finally {
+                              setUploadingBarberPhoto(false);
+                            }
+                          }}
+                        />
+                        <div className="flex flex-col items-center gap-1">
+                          <Upload className="h-4 w-4 text-amber-400" />
+                          <span className="text-xs font-bold text-amber-400">
+                            {uploadingBarberPhoto ? "Enviando foto..." : barberAvatar ? "Clique para trocar a foto" : "Clique para enviar a foto do especialista"}
+                          </span>
+                          <span className="text-[9px] text-zinc-500">Auto-comprime para 300px WebP (~15KB) • substitui a anterior</span>
+                        </div>
+                      </label>
+                      {barberAvatar && (
+                        <button
+                          type="button"
+                          onClick={() => setBarberAvatar("")}
+                          className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-[10px] font-bold text-zinc-400 hover:text-red-400 hover:border-red-500/30 transition-colors cursor-pointer shrink-0"
+                        >
+                          Remover foto
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1724,9 +2320,11 @@ function AdminDashboard() {
                       onClick={() => {
                         setShowBarberForm(false);
                         setEditingBarber(null);
+                        setDraftBarberId("");
                         setBarberName("");
                         setBarberAvatar("");
                         setBarberPhone("");
+                        setBarberCommissionRate("100");
                         setBarberWorkDays([1, 2, 3, 4, 5, 6]);
                         setBarberStartTime("08:00");
                         setBarberEndTime("19:00");
@@ -1762,8 +2360,11 @@ function AdminDashboard() {
                       />
                       <div>
                         <h4 className="text-xs font-black text-white uppercase tracking-wider">{barber.name}</h4>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className="text-[10px] text-zinc-500 font-bold">Profissional</span>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <span className="text-[10px] text-zinc-500 font-bold">Especialista</span>
+                          <span className="rounded bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[9px] font-black text-emerald-400">
+                            Comissão: {barber.commissionRate ?? 100}%
+                          </span>
                           {barber.phone && (
                             <>
                               <span className="text-[10px] text-zinc-600">•</span>
@@ -1849,6 +2450,7 @@ function AdminDashboard() {
                         await updateBarberShopProfile({
                           tenantId: tenantEmail,
                           name: shopName,
+                          slug: sanitizeSlug(shopSlug) || undefined,
                           logoUrl: shopLogoUrl.trim() || undefined,
                         });
                         await loadAllData(false);
@@ -1873,6 +2475,33 @@ function AdminDashboard() {
                     </div>
 
                     <div>
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                        <Link2 className="h-3.5 w-3.5" />
+                        Link Amigável da Clínica (Opcional — sem expor seu e-mail)
+                      </label>
+                      <input
+                        type="text"
+                        value={shopSlug}
+                        onChange={(e) => setShopSlug(sanitizeSlug(e.target.value))}
+                        placeholder="Ex: doctorcorpo-estetica"
+                        className="w-full rounded-xl bg-zinc-950/90 px-4 py-3 text-sm font-mono text-amber-300 placeholder:text-zinc-655 ring-2 ring-amber-500/50 shadow-[0_0_10px_rgba(20,184,166,0.25)] focus:ring-amber-400 focus:outline-none transition-all mt-1.5"
+                      />
+                      <p className="text-[10px] text-zinc-500 mt-1.5 leading-relaxed">
+                        {shopSlug ? (
+                          <>
+                            Seu link ficará:{" "}
+                            <span className="font-mono text-amber-400">
+                              {typeof window !== "undefined" ? window.location.origin : "https://doctorcorpogo.netlify.app"}/client?t={shopSlug}
+                            </span>{" "}
+                            (links antigos com e-mail continuam funcionando).
+                          </>
+                        ) : (
+                          "Use letras minúsculas, números e hífens. Se deixar em branco, o link continuará usando o prefixo do seu e-mail."
+                        )}
+                      </p>
+                    </div>
+
+                    <div>
                       <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">Foto / Logotipo da Clínica</label>
                       <div className="space-y-2 mt-1.5">
                         <div className="flex items-center gap-2">
@@ -1883,6 +2512,7 @@ function AdminDashboard() {
                               className="sr-only"
                               onChange={async (e) => {
                                 const file = e.target.files?.[0];
+                                e.target.value = "";
                                 if (!file) return;
                                 if (!file.type.startsWith("image/")) {
                                   toast.error("Por favor, selecione uma imagem válida.");
@@ -1895,42 +2525,18 @@ function AdminDashboard() {
                                 const toastId = toast.loading("Processando e enviando imagem...");
                                 try {
                                   // Redimensiona e comprime a imagem antes do upload (máx 400x400, 80% qualidade)
-                                  const optimizedBlob = await new Promise<Blob>((resolve, reject) => {
-                                    const img = new Image();
-                                    img.onload = () => {
-                                      const canvas = document.createElement("canvas");
-                                      const maxSize = 400;
-                                      let { width, height } = img;
-                                      if (width > height) {
-                                        if (width > maxSize) {
-                                          height = (height * maxSize) / width;
-                                          width = maxSize;
-                                        }
-                                      } else {
-                                        if (height > maxSize) {
-                                          width = (width * maxSize) / height;
-                                          height = maxSize;
-                                        }
-                                      }
-                                      canvas.width = width;
-                                      canvas.height = height;
-                                      const ctx = canvas.getContext("2d");
-                                      if (!ctx) return reject(new Error("Canvas context failed"));
-                                      ctx.drawImage(img, 0, 0, width, height);
-                                      canvas.toBlob(
-                                        (blob) => blob ? resolve(blob) : reject(new Error("Compression failed")),
-                                        "image/webp",
-                                        0.8
-                                      );
-                                    };
-                                    img.onerror = () => reject(new Error("Image load failed"));
-                                    img.src = URL.createObjectURL(file);
-                                  });
+                                  const optimizedBlob = await compressImageFile(file, 400, 0.8);
 
                                   const localUser = getCurrentUser();
                                   const sessionUser = isSupabaseConfigured ? (await supabase.auth.getSession()).data.session?.user?.email : null;
                                   const tenantEmail = sessionUser || localUser?.email || "default";
-                                  const publicUrl = await uploadLogoToSupabase(URL.createObjectURL(optimizedBlob), tenantEmail);
+                                  const blobUrl = URL.createObjectURL(optimizedBlob);
+                                  let publicUrl: string | null = null;
+                                  try {
+                                    publicUrl = await uploadLogoToSupabase(blobUrl, tenantEmail);
+                                  } finally {
+                                    URL.revokeObjectURL(blobUrl);
+                                  }
                                   if (publicUrl) {
                                     setShopLogoUrl(publicUrl);
                                     // Salva direto no banco ao enviar: o cliente já vê a foto
@@ -1939,6 +2545,7 @@ function AdminDashboard() {
                                       await updateBarberShopProfile({
                                         tenantId: tenantEmail,
                                         name: shopName,
+                                        slug: sanitizeSlug(shopSlug) || undefined,
                                         logoUrl: publicUrl,
                                       });
                                     }
@@ -1949,8 +2556,6 @@ function AdminDashboard() {
                                 } catch (err) {
                                   console.error(err);
                                   toast.error("Erro ao processar/enviar imagem.", { id: toastId });
-                                } finally {
-                                  toast.dismiss(toastId);
                                 }
                               }}
                             />

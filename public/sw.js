@@ -1,6 +1,6 @@
 // DoctorCorpo GO — Service Worker (manual, sem plugin)
 // Registrado APENAS nas páginas /client — não cacheia /admin nem /login.
-const CACHE = "doctorcorpo-client-v2";
+const CACHE = "doctorcorpo-client-v3";
 const STATIC_ASSETS = ["/manifest.json", "/og_image.png", "/apple-touch-icon.png", "/logo.png"];
 
 self.addEventListener("install", (event) => {
@@ -31,8 +31,12 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Áreas restritas: nunca cachear (login/admin e master)
-  if (url.pathname.startsWith("/admin") || url.pathname.startsWith("/login")) return;
+  // Áreas restritas e manifesto dinâmico: nunca cachear
+  if (
+    url.pathname.startsWith("/admin") ||
+    url.pathname.startsWith("/login") ||
+    url.pathname.startsWith("/manifest.webmanifest")
+  ) return;
 
   // Navegações: NetworkFirst (conteúdo SSR sempre atual), fallback pro cache offline
   if (request.mode === "navigate") {

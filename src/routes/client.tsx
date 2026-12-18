@@ -25,14 +25,18 @@ import {
   getServices,
   getBarbers,
   addAppointment,
-  getAppointments,
-  updateAppointmentStatus,
+  getPublicOccupiedSlots,
+  getClientAppointments,
+  cancelClientAppointment,
   deleteClientAppointments,
+  isSlotAvailable,
+  findClientConflict,
+  getLogoVersionToken,
   Service,
   Barber,
   Appointment,
+  type PublicOccupiedSlot,
   DEFAULT_ADMIN_PHONE,
-  resetLocalDB,
   getBarberShopProfile,
   getClinicPngMirror,
   type BarberShopProfile,
@@ -117,7 +121,9 @@ export const Route = createFileRoute("/client")({
       links: [
         {
           rel: "manifest",
-          href: profile ? `/manifest.webmanifest?t=${encodeURIComponent(profile.tenantId)}` : "/manifest.json",
+          href: profile
+            ? `/manifest.webmanifest?t=${encodeURIComponent(profile.slug || profile.tenantId)}${getLogoVersionToken(profile.logoUrl) ? `&v=${encodeURIComponent(getLogoVersionToken(profile.logoUrl))}` : ""}`
+            : "/manifest.json",
         },
         ...(profile?.logoUrl ? [
           { rel: "preload", as: "image", href: mirrorUrl || logoUrl, fetchPriority: "high" },
@@ -151,7 +157,8 @@ function ClientDashboard() {
     if (initialProfile) return initialProfile;
     if (typeof window !== "undefined") {
       try {
-        const t = new URLSearchParams(window.location.search).get("t") || window.localStorage.getItem("mbg_client_tenant");
+        const params = new URLSearchParams(window.location.search);
+        const t = params.get("t") || params.get("clinica") || params.get("barberia") || window.localStorage.getItem("mbg_client_tenant");
         const cached = t ? window.localStorage.getItem(`mbg_profile_${t}`) : null;
         if (cached) return JSON.parse(cached) as BarberShopProfile;
       } catch (e) {}
@@ -166,7 +173,7 @@ function ClientDashboard() {
     let tenant = "";
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      tenant = params.get("t") || params.get("barberia") || "";
+      tenant = params.get("t") || params.get("clinica") || params.get("barberia") || "";
       if (tenant) {
         window.localStorage.setItem("mbg_client_tenant", tenant);
       } else {
@@ -220,7 +227,7 @@ function ClientDashboard() {
   const getTenantParam = () => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      return params.get("t") || params.get("barberia") || window.localStorage.getItem("mbg_client_tenant") || "";
+      return params.get("t") || params.get("clinica") || params.get("barberia") || window.localStorage.getItem("mbg_client_tenant") || "";
     }
     return "";
   };
@@ -532,7 +539,9 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
   const [step, setStep] = useState<Step>("service");
   const [services, setServices] = useState<Service[]>([]);
   const [barbers, setBarbers] = useState<Barber[]>([]);
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [occupiedSlots, setOccupiedSlots] = useState<PublicOccupiedSlot[]>([]);
+  const [clientAppointments, setClientAppointments] = useState<Appointment[]>([]);
+  const [isClosedView, setIsClosedView] = useState(false);
   const [loading, setLoading] = useState(true);
   
   // Selections
@@ -573,20 +582,25 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
     loadData();
   }, []);
 
-  // Load appointments dynamically when date or barber changes
+  // Load occupied slots & client's own pending appointments dynamically when date or barber changes
   useEffect(() => {
     if (step === "datetime") {
       const loadApts = async () => {
         try {
-          const all = await getAppointments();
-          setAppointments(all);
+          const phoneToCheck = customClientPhone || clientPhone;
+          const [slots, myApts] = await Promise.all([
+            getPublicOccupiedSlots(selectedDate || undefined),
+            phoneToCheck ? getClientAppointments(phoneToCheck) : Promise.resolve([]),
+          ]);
+          setOccupiedSlots(slots);
+          setClientAppointments(myApts);
         } catch (e) {
           console.error(e);
         }
       };
       loadApts();
     }
-  }, [step, selectedDate, selectedBarber]);
+  }, [step, selectedDate, selectedBarber, customClientPhone, clientPhone]);
 
   // Generate days slider based on selected month offset
   useEffect(() => {
@@ -673,16 +687,6 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
     "16:00", "16:30", "17:00", "17:30", "18:00", "18:30", "19:00"
   ];
 
-  // checking booked slots
-  const getOcupiedSlots = (): string[] => {
-    if (!selectedDate || !selectedBarber) return [];
-    return appointments
-      .filter((a) => a.date === selectedDate && a.barberId === selectedBarber.id && a.status !== "cancelled")
-      .map((a) => a.time);
-  };
-
-  const occupiedSlots = getOcupiedSlots();
-
   // Formata o número do WhatsApp (garante código do país e limpa caracteres)
   const getBarberWhatsAppLink = () => {
     if (!selectedBarber || !selectedService) return "";
@@ -756,7 +760,17 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
     setSelectedDate("");
     setSelectedTime("");
     setMonthOffset(0);
+    setIsClosedView(false);
     setStep("service");
+  };
+
+  const handleCloseApp = () => {
+    if (typeof window !== "undefined") {
+      try {
+        window.close();
+      } catch (e) {}
+    }
+    setIsClosedView(true);
   };
 
   // Steps Progress Bar Renderer
@@ -1027,16 +1041,38 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
                 }
 
                 return activeSlots.map((time) => {
-                  const isOccupied = occupiedSlots.includes(time);
+                  const barberAvailable = isSlotAvailable(
+                    time,
+                    selectedService.duration,
+                    selectedBarber.id,
+                    selectedDate,
+                    occupiedSlots
+                  );
+                  const clientConflict = findClientConflict(
+                    customClientPhone || clientPhone,
+                    selectedDate,
+                    time,
+                    selectedService.duration,
+                    clientAppointments,
+                    services
+                  );
+                  const isUnavailable = !barberAvailable || !!clientConflict;
                   return (
                     <button
                       key={time}
-                      disabled={isOccupied}
+                      disabled={isUnavailable}
+                      title={
+                        clientConflict
+                          ? `Você já tem agendamento às ${clientConflict.time} com ${clientConflict.barberName}`
+                          : !barberAvailable
+                            ? "Horário indisponível"
+                            : "Horário disponível"
+                      }
                       onClick={() => setSelectedTime(time)}
                       className={`py-2 text-center text-[10px] font-black rounded-lg transition-all border hover:scale-[1.02] ${
                         selectedTime === time
                           ? "bg-amber-500 text-zinc-950 border-amber-400 glow-emerald shadow-md"
-                          : isOccupied
+                          : isUnavailable
                           ? "bg-zinc-900/20 text-zinc-700 line-through border-zinc-900/10 cursor-not-allowed"
                           : "bg-zinc-900/40 text-white border-zinc-800 hover:border-zinc-700"
                       }`}
@@ -1047,6 +1083,17 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
                 });
               })()}
             </div>
+            {(() => {
+              const clientConflictsToday = clientAppointments.filter(
+                (a) => a.status === "pending" && a.date === selectedDate
+              );
+              if (clientConflictsToday.length === 0) return null;
+              return (
+                <p className="mt-2.5 text-[10px] text-amber-400/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2 leading-relaxed">
+                  Aviso: você já tem agendamento neste dia ({clientConflictsToday.map((c) => `${c.time} com ${c.barberName}`).join(", ")}). Horários sobrepostos ficam bloqueados automaticamente.
+                </p>
+              );
+            })()}
           </div>
 
           {/* Buttons */}
@@ -1149,7 +1196,42 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
 
       {/* STEP 5: SUCCESS RECEIPT */}
       {step === "success" && selectedService && selectedBarber && (
-        <div className="text-center py-6 animate-in zoom-in-95 duration-300">
+        isClosedView ? (
+          <div className="text-center py-10 px-4 animate-in fade-in zoom-in-95 duration-300">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-400 ring-2 ring-emerald-500/20 mb-5">
+              <CheckCircle2 className="h-9 w-9" />
+            </div>
+            <h2 className="text-lg font-extrabold text-white">Tudo certo!</h2>
+            <p className="text-zinc-300 text-xs mt-2 leading-relaxed max-w-xs mx-auto">
+              Seu agendamento foi salvo com sucesso. Você já pode fechar esta janela ou deslizar para sair do aplicativo no celular.
+            </p>
+            <div className="mt-7 space-y-2.5 max-w-xs mx-auto">
+              <button
+                onClick={handleReset}
+                className="w-full rounded-xl bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 py-3 text-xs font-bold text-zinc-200 transition-colors cursor-pointer"
+              >
+                Fazer Novo Agendamento
+              </button>
+              <button
+                onClick={onLogout}
+                className="w-full py-2 text-[11px] font-semibold text-zinc-500 hover:text-zinc-300 transition-colors cursor-pointer"
+              >
+                Trocar cliente / Sair da conta
+              </button>
+            </div>
+          </div>
+        ) : (
+        <div className="relative text-center py-6 animate-in zoom-in-95 duration-300">
+          <button
+            type="button"
+            onClick={handleCloseApp}
+            className="absolute right-0 top-1 p-2 rounded-xl bg-zinc-900/90 border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 transition-all cursor-pointer active:scale-95"
+            title="Fechar"
+            aria-label="Fechar"
+          >
+            <X className="h-4 w-4" />
+          </button>
+
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-400 ring-2 ring-emerald-500/20 mb-4 animate-bounce">
             <CheckCircle2 className="h-8 w-8" />
           </div>
@@ -1220,18 +1302,29 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
 
           <button
             onClick={handleReset}
-            className="w-full rounded-xl bg-blue-900 border border-blue-800 hover:bg-blue-800 py-3.5 text-xs font-bold text-white transition-colors active:scale-[0.98] mb-3"
+            className="w-full rounded-xl bg-blue-900 border border-blue-800 hover:bg-blue-800 py-3.5 text-xs font-bold text-white transition-colors active:scale-[0.98] mb-3 cursor-pointer"
           >
             Fazer Novo Agendamento
           </button>
 
           <button
-            onClick={onLogout}
-            className="w-full rounded-xl bg-red-600 hover:bg-red-500 py-3.5 text-xs font-bold text-white transition-colors active:scale-[0.98]"
+            type="button"
+            onClick={handleCloseApp}
+            className="w-full rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 py-3.5 text-xs font-bold text-white transition-colors active:scale-[0.98] cursor-pointer flex items-center justify-center gap-1.5"
           >
-            Sair
+            <X className="h-4 w-4" />
+            Fechar
+          </button>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            className="mt-3 w-full py-2 text-[11px] font-semibold text-zinc-500 hover:text-red-400 transition-colors cursor-pointer"
+          >
+            Trocar cliente / Sair da conta
           </button>
         </div>
+        )
       )}
     </div>
   );
@@ -1254,16 +1347,16 @@ function MyAppointments({ clientPhone, shopProfile }: MyAppointmentsProps) {
   const loadAppointments = async () => {
     setLoading(true);
     try {
-      const [allApts, allBarbers] = await Promise.all([
-        getAppointments(),
+      const [myApts, allBarbers] = await Promise.all([
+        getClientAppointments(clientPhone),
         getBarbers()
       ]);
       
       const dismissedStr = window.localStorage.getItem(`mbg_dismissed_apts_${clientPhone}`);
       const dismissedIds = dismissedStr ? JSON.parse(dismissedStr) : [];
 
-      const clientApts = allApts
-        .filter((a) => a.clientPhone === clientPhone && !dismissedIds.includes(a.id))
+      const clientApts = myApts
+        .filter((a) => !dismissedIds.includes(a.id))
         .sort((a, b) => {
           const getStatusPriority = (status: string) => {
             if (status === "pending") return 1;
@@ -1309,7 +1402,7 @@ function MyAppointments({ clientPhone, shopProfile }: MyAppointmentsProps) {
     if (confirm("Tem certeza que deseja cancelar este agendamento?")) {
       setLoading(true);
       try {
-        await updateAppointmentStatus(id, "cancelled");
+        await cancelClientAppointment(id, clientPhone);
         await loadAppointments();
       } catch (e) {
         console.error(e);

@@ -1,4 +1,4 @@
-import type { BarberShopProfile } from "./db";
+import { getLogoVersionToken, type BarberShopProfile } from "./db";
 
 export const DEFAULT_OG_IMAGE = "https://doctorcorpogo.netlify.app/og_image.png?v=6";
 export const DEFAULT_SITE_TITLE = "DOCTORCORPO GO";
@@ -38,11 +38,18 @@ export const updatePageMeta = (profile: BarberShopProfile | null) => {
     el.setAttribute("href", href);
   };
 
+  const cleanLogoPath = logoUrl.split("?")[0].toLowerCase();
+  const ogImageType = cleanLogoPath.endsWith(".webp")
+    ? "image/webp"
+    : cleanLogoPath.endsWith(".png")
+      ? "image/png"
+      : "image/jpeg";
+
   setMeta("property", "og:title", title);
   setMeta("property", "og:description", description);
   setMeta("property", "og:image", logoUrl);
   setMeta("property", "og:image:secure_url", logoUrl);
-  setMeta("property", "og:image:type", logoUrl.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg");
+  setMeta("property", "og:image:type", ogImageType);
   setMeta("property", "og:image:width", "1200");
   setMeta("property", "og:image:height", "630");
   setMeta("property", "og:type", "website");
@@ -56,5 +63,11 @@ export const updatePageMeta = (profile: BarberShopProfile | null) => {
   if (profile?.logoUrl) {
     setLink("icon", logoUrl);
     setLink("apple-touch-icon", logoUrl);
+  }
+  if (profile && typeof window !== "undefined" && (window.location.pathname.startsWith("/client") || window.location.pathname.startsWith("/login"))) {
+    const tenantRef = profile.slug || profile.tenantId;
+    const logoVer = getLogoVersionToken(profile.logoUrl);
+    const manifestHref = `/manifest.webmanifest?t=${encodeURIComponent(tenantRef)}${logoVer ? `&v=${encodeURIComponent(logoVer)}` : ""}`;
+    setLink("manifest", manifestHref);
   }
 };

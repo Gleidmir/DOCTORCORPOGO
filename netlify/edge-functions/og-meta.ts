@@ -36,13 +36,17 @@ export default async (request: Request, context: Context) => {
 
     try {
       const encodedTenant = encodeURIComponent(cleanTenant);
-      const supabaseEndpoint = `${SUPABASE_URL}/rest/v1/barber_shops?select=name,logo_url,tenant_id&or=(tenant_id.eq.${encodedTenant},tenant_id.like.${encodedTenant}@*)&limit=1`;
-      const res = await fetch(supabaseEndpoint, {
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        },
-      });
+      const encodedSlug = encodeURIComponent(cleanTenant.toLowerCase());
+      const headers = {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      };
+      let supabaseEndpoint = `${SUPABASE_URL}/rest/v1/barber_shops?select=name,logo_url,tenant_id,slug&or=(tenant_id.eq.${encodedTenant},tenant_id.like.${encodedTenant}@*,slug.eq.${encodedSlug})&limit=1`;
+      let res = await fetch(supabaseEndpoint, { headers });
+      if (!res.ok) {
+        supabaseEndpoint = `${SUPABASE_URL}/rest/v1/barber_shops?select=name,logo_url,tenant_id&or=(tenant_id.eq.${encodedTenant},tenant_id.like.${encodedTenant}@*)&limit=1`;
+        res = await fetch(supabaseEndpoint, { headers });
+      }
 
       if (res.ok) {
         const data = await res.json();
@@ -118,7 +122,9 @@ export default async (request: Request, context: Context) => {
     if (!appleIcon && /^https?:\/\//i.test(shopLogo)) {
       try {
         const u = new URL(shopLogo);
-        const weserv = `https://images.weserv.nl/?url=${u.protocol === "https:" ? "ssl:" : ""}${u.host}${u.pathname}&w=512&output=png`;
+        const logoVer = u.searchParams.get("v");
+        const verSuffix = logoVer ? `&v=${encodeURIComponent(logoVer)}` : "";
+        const weserv = `https://images.weserv.nl/?url=${u.protocol === "https:" ? "ssl:" : ""}${u.host}${u.pathname}&w=512&output=png${verSuffix}`;
         const weservRes = await fetch(weserv);
         if (weservRes.ok && (weservRes.headers.get("content-type") || "").includes("image/png")) {
           appleIcon = weserv;

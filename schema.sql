@@ -6,12 +6,13 @@
 -- Habilitar a extensão UUID se não estiver ativa
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- 1. Tabela de Barbeiros
+-- 1. Tabela de Especialistas / Profissionais
 CREATE TABLE IF NOT EXISTS public.barbers (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     avatar TEXT NOT NULL,
     phone TEXT,
+    commission_rate NUMERIC(5,2) DEFAULT 100 NOT NULL,
     work_days TEXT DEFAULT '[1,2,3,4,5,6]',
     start_time TEXT DEFAULT '08:00',
     end_time TEXT DEFAULT '19:00',
@@ -20,6 +21,9 @@ CREATE TABLE IF NOT EXISTS public.barbers (
     tenant_id TEXT DEFAULT 'default' NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
+
+ALTER TABLE public.barbers
+ADD COLUMN IF NOT EXISTS commission_rate NUMERIC(5,2) DEFAULT 100 NOT NULL;
 
 -- Habilitar Row Level Security (RLS) para Barbeiros (Leitura pública, escrita autenticada por tenant)
 ALTER TABLE public.barbers ENABLE ROW LEVEL SECURITY;
@@ -66,10 +70,11 @@ CREATE TABLE IF NOT EXISTS public.clients (
 DROP INDEX IF EXISTS public.clients_phone_idx;
 CREATE UNIQUE INDEX IF NOT EXISTS clients_tenant_phone_idx ON public.clients (tenant_id, phone);
 
--- Habilitar RLS para Clientes (Leitura/escrita controlada por tenant)
+-- Habilitar RLS para Clientes (Leitura/escrita controlada por tenant; acesso público apenas via RPC segura)
 ALTER TABLE public.clients ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Permitir leitura de clientes" ON public.clients;
-CREATE POLICY "Permitir leitura de clientes" ON public.clients FOR SELECT USING (true);
+CREATE POLICY "Permitir leitura de clientes" ON public.clients FOR SELECT TO authenticated
+    USING (tenant_id = (auth.jwt() ->> 'email'::text));
 DROP POLICY IF EXISTS "Permitir inserção de clientes" ON public.clients;
 CREATE POLICY "Permitir inserção de clientes" ON public.clients FOR INSERT WITH CHECK (tenant_id IS NOT NULL);
 DROP POLICY IF EXISTS "Gerenciamento total de clientes por admins" ON public.clients;
@@ -95,26 +100,22 @@ CREATE TABLE IF NOT EXISTS public.appointments (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
--- Habilitar RLS para Agendamentos (Controle refinado por tenant e cliente)
+-- Habilitar RLS para Agendamentos (Leitura e gestão restritas ao admin autenticado; cliente consulta/cancela via RPCs seguras)
 ALTER TABLE public.appointments ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Permitir criar agendamentos" ON public.appointments;
 CREATE POLICY "Permitir criar agendamentos" ON public.appointments FOR INSERT WITH CHECK (tenant_id IS NOT NULL);
 DROP POLICY IF EXISTS "Permitir leitura de agendamentos" ON public.appointments;
-CREATE POLICY "Permitir leitura de agendamentos" ON public.appointments FOR SELECT USING (true);
+CREATE POLICY "Permitir leitura de agendamentos" ON public.appointments FOR SELECT TO authenticated
+    USING (tenant_id = (auth.jwt() ->> 'email'::text));
 DROP POLICY IF EXISTS "Permitir atualização de agendamentos por admins" ON public.appointments;
 CREATE POLICY "Permitir atualização de agendamentos por admins" ON public.appointments FOR UPDATE TO authenticated 
     USING (tenant_id = (auth.jwt() ->> 'email'::text))
     WITH CHECK (tenant_id = (auth.jwt() ->> 'email'::text));
 DROP POLICY IF EXISTS "Permitir cancelamento pelo próprio cliente" ON public.appointments;
-CREATE POLICY "Permitir cancelamento pelo próprio cliente" ON public.appointments FOR UPDATE TO anon 
-    USING (status = 'pending')
-    WITH CHECK (status = 'cancelled');
 DROP POLICY IF EXISTS "Permitir exclusão de agendamentos por admins" ON public.appointments;
 CREATE POLICY "Permitir exclusão de agendamentos por admins" ON public.appointments FOR DELETE TO authenticated 
     USING (tenant_id = (auth.jwt() ->> 'email'::text));
 DROP POLICY IF EXISTS "Permitir exclusão pelo próprio cliente" ON public.appointments;
-CREATE POLICY "Permitir exclusão pelo próprio cliente" ON public.appointments FOR DELETE TO anon 
-    USING (client_phone IS NOT NULL);
 
 
 -- ====================================================
@@ -152,12 +153,18 @@ ON CONFLICT (id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS public.barber_shops (
     tenant_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    slug TEXT,
     logo_url TEXT,
     subscription_status TEXT DEFAULT 'expired',
     subscription_plan TEXT DEFAULT 'mensal',
     subscription_expires_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
+
+ALTER TABLE public.barber_shops ADD COLUMN IF NOT EXISTS slug TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS barber_shops_slug_unique_idx
+  ON public.barber_shops (lower(slug))
+  WHERE slug IS NOT NULL AND slug <> '';
 
 -- Habilitar RLS para Perfis de Clínicas (Leitura pública, escrita autenticada pelo respectivo admin)
 ALTER TABLE public.barber_shops ENABLE ROW LEVEL SECURITY;
@@ -306,29 +313,321 @@ CREATE TRIGGER trg_check_barber_shop_subscription
   FOR EACH ROW EXECUTE FUNCTION public.check_barber_shop_subscription();
 
 
--- 5. Storage: bucket de fotos das clínicas (upload no painel "Minha Clínica")
--- Como rodar: Supabase Dashboard > SQL Editor > New query > colar tudo > Run.
-INSERT INTO storage.buckets (id, name, public)
-VALUES ('clinic-logos', 'clinic-logos', true)
-ON CONFLICT (id) DO NOTHING;
+-- 5. Funções RPC seguras para o app do cliente (privacidade de clients e appointments)
+CREATE OR REPLACE FUNCTION public.get_public_occupied_slots(
+  target_tenant_id TEXT,
+  target_date DATE DEFAULT NULL
+)
+RETURNS TABLE (
+  barber_id TEXT,
+  date DATE,
+  "time" TEXT,
+  duration INTEGER
+)
+AS $$
+BEGIN
+  RETURN QUERY
+  SELECT
+    a.barber_id,
+    a.date,
+    a."time",
+    COALESCE(
+      (
+        SELECT s.duration
+        FROM public.services s
+        WHERE s.tenant_id = a.tenant_id
+          AND (s.id = a.service_id OR s.name = a.service_name)
+        LIMIT 1
+      ),
+      30
+    ) AS duration
+  FROM public.appointments a
+  WHERE a.tenant_id = target_tenant_id
+    AND a.status <> 'cancelled'
+    AND (target_date IS NULL OR a.date = target_date);
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public;
+GRANT EXECUTE ON FUNCTION public.get_public_occupied_slots(TEXT, DATE) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.get_client_appointments(
+  target_tenant_id TEXT,
+  target_phone TEXT
+)
+RETURNS SETOF public.appointments
+AS $$
+DECLARE
+  clean_phone TEXT;
+BEGIN
+  clean_phone := regexp_replace(COALESCE(target_phone, ''), '\D', '', 'g');
+  IF clean_phone = '' THEN
+    RETURN;
+  END IF;
+  IF length(clean_phone) >= 12 AND left(clean_phone, 2) = '55' THEN
+    clean_phone := substr(clean_phone, 3);
+  END IF;
+
+  RETURN QUERY
+  SELECT *
+  FROM public.appointments a
+  WHERE a.tenant_id = target_tenant_id
+    AND (
+      CASE
+        WHEN length(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g')) >= 12
+          AND left(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g'), 2) = '55'
+        THEN substr(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g'), 3)
+        ELSE regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g')
+      END
+    ) = clean_phone
+  ORDER BY a.date DESC, a."time" DESC;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public;
+GRANT EXECUTE ON FUNCTION public.get_client_appointments(TEXT, TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.cancel_client_appointment(
+  target_tenant_id TEXT,
+  target_phone TEXT,
+  target_apt_id TEXT
+)
+RETURNS BOOLEAN
+AS $$
+DECLARE
+  clean_phone TEXT;
+BEGIN
+  clean_phone := regexp_replace(COALESCE(target_phone, ''), '\D', '', 'g');
+  IF clean_phone = '' THEN
+    RETURN FALSE;
+  END IF;
+  IF length(clean_phone) >= 12 AND left(clean_phone, 2) = '55' THEN
+    clean_phone := substr(clean_phone, 3);
+  END IF;
+
+  UPDATE public.appointments a
+  SET status = 'cancelled'
+  WHERE a.id = target_apt_id
+    AND a.tenant_id = target_tenant_id
+    AND (
+      CASE
+        WHEN length(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g')) >= 12
+          AND left(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g'), 2) = '55'
+        THEN substr(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g'), 3)
+        ELSE regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g')
+      END
+    ) = clean_phone
+    AND a.status = 'pending';
+  RETURN FOUND;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public;
+GRANT EXECUTE ON FUNCTION public.cancel_client_appointment(TEXT, TEXT, TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.delete_client_appointments_by_phone(
+  target_tenant_id TEXT,
+  target_phone TEXT
+)
+RETURNS VOID
+AS $$
+DECLARE
+  clean_phone TEXT;
+BEGIN
+  clean_phone := regexp_replace(COALESCE(target_phone, ''), '\D', '', 'g');
+  IF clean_phone = '' THEN
+    RETURN;
+  END IF;
+  IF length(clean_phone) >= 12 AND left(clean_phone, 2) = '55' THEN
+    clean_phone := substr(clean_phone, 3);
+  END IF;
+
+  DELETE FROM public.appointments a
+  WHERE a.tenant_id = target_tenant_id
+    AND (
+      CASE
+        WHEN length(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g')) >= 12
+          AND left(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g'), 2) = '55'
+        THEN substr(regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g'), 3)
+        ELSE regexp_replace(COALESCE(a.client_phone, ''), '\D', '', 'g')
+      END
+    ) = clean_phone
+    AND a.status <> 'completed';
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public;
+GRANT EXECUTE ON FUNCTION public.delete_client_appointments_by_phone(TEXT, TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.upsert_client_public(
+  target_id TEXT,
+  target_tenant_id TEXT,
+  target_name TEXT,
+  target_phone TEXT,
+  target_email TEXT DEFAULT NULL
+)
+RETURNS SETOF public.clients
+AS $$
+DECLARE
+  existing_row public.clients%ROWTYPE;
+BEGIN
+  SELECT * INTO existing_row
+  FROM public.clients
+  WHERE tenant_id = target_tenant_id
+    AND phone = target_phone
+  LIMIT 1;
+  IF FOUND THEN
+    RETURN NEXT existing_row;
+    RETURN;
+  END IF;
+  RETURN QUERY
+  INSERT INTO public.clients (id, name, phone, email, registered_at, tenant_id)
+  VALUES (target_id, target_name, target_phone, target_email, timezone('utc'::text, now()), target_tenant_id)
+  ON CONFLICT (tenant_id, phone) DO UPDATE
+    SET name = COALESCE(NULLIF(EXCLUDED.name, ''), public.clients.name)
+  RETURNING *;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public;
+GRANT EXECUTE ON FUNCTION public.upsert_client_public(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
+-- 6. Trigger anti-duplo agendamento (mesmo especialista OU mesmo cliente em horários sobrepostos)
+CREATE OR REPLACE FUNCTION public.prevent_double_booking()
+RETURNS TRIGGER
+AS $$
+DECLARE
+  new_start INTEGER;
+  new_dur INTEGER;
+  new_end INTEGER;
+  clean_new_phone TEXT;
+  rec RECORD;
+  ex_start INTEGER;
+  ex_dur INTEGER;
+  ex_end INTEGER;
+  clean_ex_phone TEXT;
+BEGIN
+  IF NEW.status = 'cancelled' THEN
+    RETURN NEW;
+  END IF;
+  new_start := (split_part(NEW."time", ':', 1)::INTEGER * 60) + split_part(NEW."time", ':', 2)::INTEGER;
+  SELECT COALESCE(SUM(s.duration)::INTEGER, 30) INTO new_dur
+  FROM public.services s
+  WHERE s.tenant_id = NEW.tenant_id
+    AND (s.id = ANY(string_to_array(NEW.service_id, ',')) OR s.name = NEW.service_name);
+  new_end := new_start + GREATEST(15, COALESCE(new_dur, 30));
+
+  clean_new_phone := regexp_replace(COALESCE(NEW.client_phone, ''), '\D', '', 'g');
+  IF length(clean_new_phone) >= 12 AND left(clean_new_phone, 2) = '55' THEN
+    clean_new_phone := substr(clean_new_phone, 3);
+  END IF;
+
+  FOR rec IN
+    SELECT a.id, a.barber_id, a.barber_name, a."time", a.service_id, a.service_name, a.status, a.client_phone
+    FROM public.appointments a
+    WHERE a.tenant_id = NEW.tenant_id
+      AND a.date = NEW.date
+      AND a.status <> 'cancelled'
+      AND a.id <> NEW.id
+  LOOP
+    ex_start := (split_part(rec."time", ':', 1)::INTEGER * 60) + split_part(rec."time", ':', 2)::INTEGER;
+    SELECT COALESCE(SUM(s.duration)::INTEGER, 30) INTO ex_dur
+    FROM public.services s
+    WHERE s.tenant_id = NEW.tenant_id
+      AND (s.id = ANY(string_to_array(rec.service_id, ',')) OR s.name = rec.service_name);
+    ex_end := ex_start + GREATEST(15, COALESCE(ex_dur, 30));
+
+    IF new_start < ex_end AND new_end > ex_start THEN
+      IF rec.barber_id = NEW.barber_id THEN
+        RAISE EXCEPTION 'Este horário conflita com outro agendamento já existente para este especialista!' USING ERRCODE = 'P0001';
+      END IF;
+
+      clean_ex_phone := regexp_replace(COALESCE(rec.client_phone, ''), '\D', '', 'g');
+      IF length(clean_ex_phone) >= 12 AND left(clean_ex_phone, 2) = '55' THEN
+        clean_ex_phone := substr(clean_ex_phone, 3);
+      END IF;
+
+      IF rec.status = 'pending' AND clean_new_phone <> '' AND clean_ex_phone = clean_new_phone THEN
+        RAISE EXCEPTION 'Você já possui um agendamento às % com % neste horário!', rec."time", rec.barber_name USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public;
+REVOKE EXECUTE ON FUNCTION public.prevent_double_booking() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS trg_prevent_double_booking ON public.appointments;
+CREATE TRIGGER trg_prevent_double_booking
+  BEFORE INSERT ON public.appointments
+  FOR EACH ROW EXECUTE FUNCTION public.prevent_double_booking();
+
+-- 7. Storage: bucket de fotos das clínicas e especialistas protegido por tenant (máx 1MB, apenas imagens)
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'clinic-logos',
+  'clinic-logos',
+  true,
+  1048576,
+  ARRAY['image/webp', 'image/png', 'image/jpeg']
+)
+ON CONFLICT (id) DO UPDATE
+SET
+  public = true,
+  file_size_limit = 1048576,
+  allowed_mime_types = ARRAY['image/webp', 'image/png', 'image/jpeg'];
 
 DROP POLICY IF EXISTS "Leitura publica dos logos" ON storage.objects;
-CREATE POLICY "Leitura publica dos logos"
-  ON storage.objects FOR SELECT
-  USING (bucket_id = 'clinic-logos');
-
 DROP POLICY IF EXISTS "Upload de logos pelo admin" ON storage.objects;
-CREATE POLICY "Upload de logos pelo admin"
-  ON storage.objects FOR INSERT
-  WITH CHECK (bucket_id = 'clinic-logos');
-
 DROP POLICY IF EXISTS "Atualizacao de logos pelo admin" ON storage.objects;
-CREATE POLICY "Atualizacao de logos pelo admin"
-  ON storage.objects FOR UPDATE
-  USING (bucket_id = 'clinic-logos')
-  WITH CHECK (bucket_id = 'clinic-logos');
-
 DROP POLICY IF EXISTS "Exclusao de logos pelo admin" ON storage.objects;
-CREATE POLICY "Exclusao de logos pelo admin"
-  ON storage.objects FOR DELETE
-  USING (bucket_id = 'clinic-logos');
+
+DROP POLICY IF EXISTS "Leitura pública clinic-logos" ON storage.objects;
+CREATE POLICY "Leitura pública clinic-logos"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'clinic-logos');
+
+DROP POLICY IF EXISTS "Upload próprio tenant clinic-logos" ON storage.objects;
+CREATE POLICY "Upload próprio tenant clinic-logos"
+ON storage.objects FOR INSERT TO authenticated
+WITH CHECK (
+  bucket_id = 'clinic-logos'
+  AND (
+    starts_with(name, 'logos/logo_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '.')
+    OR starts_with(name, 'avatars/avatar_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '_')
+    OR (auth.jwt() ->> 'email') = 'gleidmircristino@hotmail.com'
+  )
+);
+
+DROP POLICY IF EXISTS "Atualização próprio tenant clinic-logos" ON storage.objects;
+CREATE POLICY "Atualização próprio tenant clinic-logos"
+ON storage.objects FOR UPDATE TO authenticated
+USING (
+  bucket_id = 'clinic-logos'
+  AND (
+    starts_with(name, 'logos/logo_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '.')
+    OR starts_with(name, 'avatars/avatar_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '_')
+    OR (auth.jwt() ->> 'email') = 'gleidmircristino@hotmail.com'
+  )
+)
+WITH CHECK (
+  bucket_id = 'clinic-logos'
+  AND (
+    starts_with(name, 'logos/logo_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '.')
+    OR starts_with(name, 'avatars/avatar_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '_')
+    OR (auth.jwt() ->> 'email') = 'gleidmircristino@hotmail.com'
+  )
+);
+
+DROP POLICY IF EXISTS "Exclusão próprio tenant clinic-logos" ON storage.objects;
+CREATE POLICY "Exclusão próprio tenant clinic-logos"
+ON storage.objects FOR DELETE TO authenticated
+USING (
+  bucket_id = 'clinic-logos'
+  AND (
+    starts_with(name, 'logos/logo_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '.')
+    OR starts_with(name, 'avatars/avatar_' || regexp_replace(COALESCE(auth.jwt() ->> 'email', ''), '[^a-zA-Z0-9]', '_', 'g') || '_')
+    OR (auth.jwt() ->> 'email') = 'gleidmircristino@hotmail.com'
+  )
+);

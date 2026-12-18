@@ -172,7 +172,7 @@ function RootComponent() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      const tenant = params.get("t") || params.get("barberia");
+      const tenant = params.get("t") || params.get("clinica") || params.get("barberia");
       if (tenant) {
         window.localStorage.setItem("mbg_client_tenant", tenant);
       }

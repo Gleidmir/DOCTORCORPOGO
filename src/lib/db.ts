@@ -11,17 +11,168 @@ export interface Service {
   isActive?: boolean;
 }
 
+export const MAX_PROFESSIONALS = 6;
+
 export interface Barber {
   id: string;
   name: string;
   avatar: string;
   phone?: string;
+  commissionRate?: number; // 0 to 100, default 100
   workDays?: number[]; // array of numbers [0-6] where 0 is Sunday, 1 is Monday...
   startTime?: string; // e.g. "08:00"
   endTime?: string; // e.g. "19:00"
   blockedDates?: string[]; // array of dates formatted YYYY-MM-DD
   workHours?: string[]; // array of times formatted HH:MM e.g. ["08:00", "08:30"]
 }
+
+export interface PublicOccupiedSlot {
+  barberId: string;
+  date: string;
+  time: string;
+  duration: number;
+}
+
+export interface BarberMonthlyPerformanceItem {
+  barberId: string;
+  name: string;
+  bruto: number;
+  liquido: number;
+  clinica: number;
+  commissionRate: number;
+  atendimentos: number;
+}
+
+export interface BarberMonthlyPerformanceSummary {
+  year: number;
+  monthIndex: number;
+  monthLabel: string;
+  shortMonthLabel: string;
+  startDateLabel: string;
+  endDateLabel: string;
+  items: BarberMonthlyPerformanceItem[];
+  totalBruto: number;
+  totalLiquido: number;
+  totalClinica: number;
+}
+
+export const sanitizeSlug = (input: string): string => {
+  return input
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 60);
+};
+
+export const normalizePhone = (phone: string): string => {
+  const digits = (phone || "").replace(/\D/g, "");
+  if (digits.length >= 12 && digits.startsWith("55")) {
+    return digits.slice(2);
+  }
+  return digits;
+};
+
+export const timeToMinutes = (time: string): number => {
+  const [hStr, mStr] = (time || "00:00").split(":");
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (isNaN(h) || isNaN(m)) return 0;
+  return h * 60 + m;
+};
+
+export const getAppointmentDurationMinutes = (
+  apt: { serviceId?: string; serviceName?: string },
+  services: Service[]
+): number => {
+  if (!services || services.length === 0) return 30;
+  const ids = (apt.serviceId || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.length > 0) {
+    const matched = services.filter((s) => ids.includes(s.id));
+    if (matched.length > 0) {
+      const total = matched.reduce((acc, s) => acc + (Number(s.duration) || 30), 0);
+      return Math.max(15, total);
+    }
+  }
+  if (apt.serviceName) {
+    const byName = services.find((s) => s.name === apt.serviceName);
+    if (byName) return Math.max(15, Number(byName.duration) || 30);
+  }
+  return 30;
+};
+
+export const isSlotAvailable = (
+  slotTime: string,
+  requestedDuration: number,
+  barberId: string,
+  date: string,
+  occupiedSlots: PublicOccupiedSlot[]
+): boolean => {
+  const reqStart = timeToMinutes(slotTime);
+  const reqEnd = reqStart + Math.max(15, Number(requestedDuration) || 30);
+
+  for (const slot of occupiedSlots) {
+    if (slot.barberId !== barberId || slot.date !== date) continue;
+    const exStart = timeToMinutes(slot.time);
+    const exEnd = exStart + Math.max(15, Number(slot.duration) || 30);
+    if (reqStart < exEnd && reqEnd > exStart) {
+      return false;
+    }
+  }
+  return true;
+};
+
+export const findClientConflict = (
+  clientPhone: string,
+  date: string,
+  slotTime: string,
+  requestedDuration: number,
+  clientAppointments: Appointment[],
+  services: Service[],
+  excludeAppointmentId?: string
+): Appointment | null => {
+  const normTarget = normalizePhone(clientPhone);
+  if (!normTarget) return null;
+
+  const reqStart = timeToMinutes(slotTime);
+  const reqEnd = reqStart + Math.max(15, Number(requestedDuration) || 30);
+
+  for (const apt of clientAppointments) {
+    if (excludeAppointmentId && apt.id === excludeAppointmentId) continue;
+    if (apt.status !== "pending") continue;
+    if (apt.date !== date) continue;
+    if (normalizePhone(apt.clientPhone) !== normTarget) continue;
+
+    const exStart = timeToMinutes(apt.time);
+    const exDur = getAppointmentDurationMinutes(apt, services);
+    const exEnd = exStart + exDur;
+
+    if (reqStart < exEnd && reqEnd > exStart) {
+      return apt;
+    }
+  }
+  return null;
+};
+
+export const getLogoVersionToken = (logoUrl?: string): string => {
+  const clean = (logoUrl || "").trim();
+  if (!clean) return "";
+  try {
+    const parsed = new URL(clean, "https://doctorcorpogo.netlify.app");
+    const vParam = parsed.searchParams.get("v");
+    if (vParam) return vParam;
+  } catch (e) {}
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+};
 
 export const DEFAULT_WORK_HOURS = [
   "08:00", "08:30", "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
@@ -57,6 +208,7 @@ export interface Appointment {
 export interface BarberShopProfile {
   tenantId: string;
   name: string;
+  slug?: string;
   logoUrl?: string;
   createdAt?: string;
   subscriptionPlan?: "mensal" | "trimestral" | "semestral" | "anual" | "master";
@@ -129,11 +281,21 @@ export const resolveTenantId = async (inputTenantId?: string): Promise<string> =
 
   if (isSupabaseConfigured) {
     try {
-      const { data } = await supabase
+      const lowerTid = tid.toLowerCase();
+      let { data, error } = await supabase
         .from("barber_shops")
         .select("tenant_id")
-        .or(`tenant_id.eq.${tid},tenant_id.like.${tid}@%`)
+        .or(`tenant_id.eq.${tid},tenant_id.like.${tid}@%,slug.eq.${lowerTid}`)
         .maybeSingle();
+
+      if (error && (error.code === "42703" || error.message?.includes("slug"))) {
+        const fallbackRes = await supabase
+          .from("barber_shops")
+          .select("tenant_id")
+          .or(`tenant_id.eq.${tid},tenant_id.like.${tid}@%`)
+          .maybeSingle();
+        data = fallbackRes.data;
+      }
 
       if (data?.tenant_id) {
         if (typeof window !== "undefined") {
@@ -259,11 +421,18 @@ const mapBarberFromDB = (b: any): Barber => {
     }
   }
 
+  const rawCommission = b.commission_rate ?? b.commissionRate;
+  const parsedCommission =
+    rawCommission !== null && rawCommission !== undefined && !isNaN(Number(rawCommission))
+      ? Math.min(100, Math.max(0, Number(rawCommission)))
+      : 100;
+
   return {
     id: b.id,
     name: b.name,
     avatar: b.avatar,
     phone: b.phone || undefined,
+    commissionRate: parsedCommission,
     workDays: Array.isArray(workDays) ? workDays : [1, 2, 3, 4, 5, 6],
     startTime: b.start_time || "08:00",
     endTime: b.end_time || "19:00",
@@ -541,23 +710,29 @@ export const getBarbers = async (): Promise<Barber[]> => {
   return getStorageItem<Barber[]>("mbg_barbers", defaultBarbers);
 };
 
-export const addBarber = async (barber: Omit<Barber, "id">): Promise<Barber> => {
+export const addBarber = async (barber: Omit<Barber, "id"> & { id?: string }): Promise<Barber> => {
   const currentBarbers = await getBarbers();
-  if (currentBarbers.length >= 5) {
-    toast.error("Limite máximo de 5 barbeiros atingido.");
-    throw new Error("Limite de 5 barbeiros atingido.");
+  if (currentBarbers.length >= MAX_PROFESSIONALS) {
+    toast.error(`Limite máximo de ${MAX_PROFESSIONALS} especialistas atingido.`);
+    throw new Error(`Limite de ${MAX_PROFESSIONALS} especialistas atingido.`);
   }
+
+  const commissionRate =
+    barber.commissionRate !== undefined && !isNaN(Number(barber.commissionRate))
+      ? Math.min(100, Math.max(0, Number(barber.commissionRate)))
+      : 100;
 
   const newBarber: Barber = {
     ...barber,
-    id: `b_${Date.now()}`,
+    id: barber.id || `b_${Date.now()}`,
+    commissionRate,
     workHours: barber.workHours || DEFAULT_WORK_HOURS,
   };
 
   if (isSupabaseConfigured) {
     try {
       const tenantId = await resolveTenantId();
-      const { error } = await supabase.from("barbers").insert({
+      const basePayload: Record<string, any> = {
         id: newBarber.id,
         name: newBarber.name,
         avatar: newBarber.avatar,
@@ -567,31 +742,28 @@ export const addBarber = async (barber: Omit<Barber, "id">): Promise<Barber> => 
         end_time: newBarber.endTime || "19:00",
         blocked_dates: JSON.stringify(newBarber.blockedDates || []),
         work_hours: JSON.stringify(newBarber.workHours || DEFAULT_WORK_HOURS),
+        commission_rate: commissionRate,
         tenant_id: tenantId,
-      });
-      if (error) {
-        if (error.message?.includes("work_hours") || error.code === "P0002" || error.code === "42703") {
-          console.warn("work_hours column not found. Inserting without it...");
-          const { error: fallbackError } = await supabase.from("barbers").insert({
-            id: newBarber.id,
-            name: newBarber.name,
-            avatar: newBarber.avatar,
-            phone: newBarber.phone,
-            work_days: JSON.stringify(newBarber.workDays || [1, 2, 3, 4, 5, 6]),
-            start_time: newBarber.startTime || "08:00",
-            end_time: newBarber.endTime || "19:00",
-            blocked_dates: JSON.stringify(newBarber.blockedDates || []),
-            tenant_id: tenantId,
-          });
-          if (fallbackError) throw fallbackError;
-        } else {
-          throw error;
+      };
+
+      let { error } = await supabase.from("barbers").insert(basePayload);
+      if (error && (error.code === "P0002" || error.code === "42703" || error.message?.includes("commission_rate") || error.message?.includes("work_hours"))) {
+        const retryPayload = { ...basePayload };
+        if (error.message?.includes("commission_rate")) delete retryPayload.commission_rate;
+        if (error.message?.includes("work_hours")) delete retryPayload.work_hours;
+        let retry = await supabase.from("barbers").insert(retryPayload);
+        if (retry.error && (retry.error.code === "P0002" || retry.error.code === "42703")) {
+          delete retryPayload.commission_rate;
+          delete retryPayload.work_hours;
+          retry = await supabase.from("barbers").insert(retryPayload);
         }
+        error = retry.error;
       }
-      toast.success("Profissional adicionado ao Supabase!");
+      if (error) throw error;
+      toast.success("Especialista adicionado ao Supabase!");
       return newBarber;
     } catch (e) {
-      console.error("Erro ao adicionar profissional no Supabase:", e);
+      console.error("Erro ao adicionar especialista no Supabase:", e);
       toast.error("Erro ao salvar no banco online, salvando local...");
     }
   }
@@ -599,63 +771,72 @@ export const addBarber = async (barber: Omit<Barber, "id">): Promise<Barber> => 
   const barbers = await getBarbers();
   barbers.push(newBarber);
   setStorageItem("mbg_barbers", barbers);
-  toast.success("Profissional adicionado localmente!");
+  toast.success("Especialista adicionado localmente!");
   return newBarber;
 };
 
 export const updateBarber = async (updatedBarber: Barber): Promise<void> => {
+  const commissionRate =
+    updatedBarber.commissionRate !== undefined && !isNaN(Number(updatedBarber.commissionRate))
+      ? Math.min(100, Math.max(0, Number(updatedBarber.commissionRate)))
+      : 100;
+
   if (isSupabaseConfigured) {
     try {
       const tenantId = await resolveTenantId();
-      const { error } = await supabase
+      const basePayload: Record<string, any> = {
+        name: updatedBarber.name,
+        avatar: updatedBarber.avatar,
+        phone: updatedBarber.phone,
+        work_days: JSON.stringify(updatedBarber.workDays || [1, 2, 3, 4, 5, 6]),
+        start_time: updatedBarber.startTime || "08:00",
+        end_time: updatedBarber.endTime || "19:00",
+        blocked_dates: JSON.stringify(updatedBarber.blockedDates || []),
+        work_hours: JSON.stringify(updatedBarber.workHours || DEFAULT_WORK_HOURS),
+        commission_rate: commissionRate,
+      };
+
+      let { error } = await supabase
         .from("barbers")
-        .update({
-          name: updatedBarber.name,
-          avatar: updatedBarber.avatar,
-          phone: updatedBarber.phone,
-          work_days: JSON.stringify(updatedBarber.workDays || [1, 2, 3, 4, 5, 6]),
-          start_time: updatedBarber.startTime || "08:00",
-          end_time: updatedBarber.endTime || "19:00",
-          blocked_dates: JSON.stringify(updatedBarber.blockedDates || []),
-          work_hours: JSON.stringify(updatedBarber.workHours || DEFAULT_WORK_HOURS),
-        })
+        .update(basePayload)
         .eq("id", updatedBarber.id)
         .eq("tenant_id", tenantId);
-        
-      if (error) {
-        if (error.message?.includes("work_hours") || error.code === "P0002" || error.code === "42703") {
-          console.warn("work_hours column not found. Updating without it...");
-          const { error: fallbackError } = await supabase
+
+      if (error && (error.code === "P0002" || error.code === "42703" || error.message?.includes("commission_rate") || error.message?.includes("work_hours"))) {
+        const retryPayload = { ...basePayload };
+        if (error.message?.includes("commission_rate")) delete retryPayload.commission_rate;
+        if (error.message?.includes("work_hours")) delete retryPayload.work_hours;
+        let retry = await supabase
+          .from("barbers")
+          .update(retryPayload)
+          .eq("id", updatedBarber.id)
+          .eq("tenant_id", tenantId);
+        if (retry.error && (retry.error.code === "P0002" || retry.error.code === "42703")) {
+          delete retryPayload.commission_rate;
+          delete retryPayload.work_hours;
+          retry = await supabase
             .from("barbers")
-            .update({
-              name: updatedBarber.name,
-              avatar: updatedBarber.avatar,
-              phone: updatedBarber.phone,
-              work_days: JSON.stringify(updatedBarber.workDays || [1, 2, 3, 4, 5, 6]),
-              start_time: updatedBarber.startTime || "08:00",
-              end_time: updatedBarber.endTime || "19:00",
-              blocked_dates: JSON.stringify(updatedBarber.blockedDates || []),
-            })
+            .update(retryPayload)
             .eq("id", updatedBarber.id)
             .eq("tenant_id", tenantId);
-          if (fallbackError) throw fallbackError;
-        } else {
-          throw error;
         }
+        error = retry.error;
       }
-      toast.success("Profissional atualizado no Supabase!");
+
+      if (error) throw error;
+      toast.success("Especialista atualizado no Supabase!");
       return;
     } catch (e) {
-      console.error("Erro ao atualizar profissional no Supabase:", e);
+      console.error("Erro ao atualizar especialista no Supabase:", e);
     }
   }
 
   const barbers = await getBarbers();
   const index = barbers.findIndex((b) => b.id === updatedBarber.id);
   if (index !== -1) {
-    barbers[index] = updatedBarber;
+    barbers[index] = { ...updatedBarber, commissionRate };
     setStorageItem("mbg_barbers", barbers);
-    toast.success("Profissional atualizado localmente!");
+    toast.success("Especialista atualizado localmente!");
   }
 };
 
@@ -669,17 +850,32 @@ export const deleteBarber = async (id: string): Promise<void> => {
         .eq("id", id)
         .eq("tenant_id", tenantId);
       if (error) throw error;
-      toast.success("Profissional removido do Supabase!");
+
+      // Remove a foto do especialista do Supabase Storage para economizar espaço no plano gratuito
+      try {
+        const safeTenant = tenantId.replace(/[^a-zA-Z0-9]/g, "_");
+        const safeBarber = id.replace(/[^a-zA-Z0-9_-]/g, "_");
+        await supabase.storage
+          .from("clinic-logos")
+          .remove([
+            `avatars/avatar_${safeTenant}_${safeBarber}.webp`,
+            `avatars/avatar_${safeTenant}_${safeBarber}.png`,
+          ]);
+      } catch (storageErr) {
+        console.warn("Aviso ao limpar avatar no Storage:", storageErr);
+      }
+
+      toast.success("Especialista removido do Supabase!");
       return;
     } catch (e) {
-      console.error("Erro ao excluir profissional no Supabase:", e);
+      console.error("Erro ao excluir especialista no Supabase:", e);
     }
   }
 
   const barbers = await getBarbers();
   const filtered = barbers.filter((b) => b.id !== id);
   setStorageItem("mbg_barbers", filtered);
-  toast.success("Profissional removido localmente!");
+  toast.success("Especialista removido localmente!");
 };
 
 // --- CLIENTS ---
@@ -713,7 +909,21 @@ export const addClient = async (name: string, phone: string, email?: string): Pr
 
   if (isSupabaseConfigured) {
     try {
-      // Check if client exists
+      // Tenta primeiro via RPC segura (funciona mesmo após fechar SELECT público em clients)
+      const { data: rpcData, error: rpcError } = await supabase.rpc("upsert_client_public", {
+        target_id: newClient.id,
+        target_tenant_id: tenantId,
+        target_name: newClient.name,
+        target_phone: newClient.phone,
+        target_email: newClient.email || null,
+      });
+
+      if (!rpcError && rpcData) {
+        const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+        if (row) return mapClientFromDB(row);
+      }
+
+      // Fallback automático caso o SQL das RPCs ainda não tenha sido aplicado no Supabase
       const { data: existing } = await supabase
         .from("clients")
         .select("*")
@@ -833,21 +1043,122 @@ export const getAppointments = async (): Promise<Appointment[]> => {
   return getStorageItem<Appointment[]>("mbg_appointments", []);
 };
 
+export const getPublicOccupiedSlots = async (date?: string): Promise<PublicOccupiedSlot[]> => {
+  if (isSupabaseConfigured) {
+    try {
+      const tenantId = await resolveTenantId();
+      const { data, error } = await supabase.rpc("get_public_occupied_slots", {
+        target_tenant_id: tenantId,
+        target_date: date || null,
+      });
+
+      if (!error && Array.isArray(data)) {
+        return data.map((row: any) => ({
+          barberId: row.barber_id,
+          date: row.date,
+          time: row.time,
+          duration: Math.max(15, Number(row.duration) || 30),
+        }));
+      }
+    } catch (e) {
+      console.warn("RPC get_public_occupied_slots indisponível, usando fallback:", e);
+    }
+  }
+
+  // Fallback automático enquanto o SQL das RPCs não for executado no Supabase
+  const [apts, services] = await Promise.all([getAppointments(), getServices()]);
+  return apts
+    .filter((a) => a.status !== "cancelled" && (!date || a.date === date))
+    .map((a) => ({
+      barberId: a.barberId,
+      date: a.date,
+      time: a.time,
+      duration: getAppointmentDurationMinutes(a, services),
+    }));
+};
+
+export const getClientAppointments = async (clientPhone: string): Promise<Appointment[]> => {
+  const cleanPhone = (clientPhone || "").replace(/\D/g, "");
+  const normTarget = normalizePhone(clientPhone);
+  if (!normTarget) return [];
+
+  if (isSupabaseConfigured) {
+    try {
+      const tenantId = await resolveTenantId();
+      const { data, error } = await supabase.rpc("get_client_appointments", {
+        target_tenant_id: tenantId,
+        target_phone: cleanPhone,
+      });
+
+      if (!error && Array.isArray(data)) {
+        return data.map(mapAppointmentFromDB);
+      }
+    } catch (e) {
+      console.warn("RPC get_client_appointments indisponível, usando fallback:", e);
+    }
+  }
+
+  // Fallback automático
+  const all = await getAppointments();
+  return all.filter((a) => normalizePhone(a.clientPhone) === normTarget);
+};
+
+export const cancelClientAppointment = async (id: string, clientPhone: string): Promise<void> => {
+  const cleanPhone = (clientPhone || "").replace(/\D/g, "");
+  if (isSupabaseConfigured) {
+    try {
+      const tenantId = await resolveTenantId();
+      const { data, error } = await supabase.rpc("cancel_client_appointment", {
+        target_tenant_id: tenantId,
+        target_phone: cleanPhone,
+        target_apt_id: id,
+      });
+
+      if (!error && data === true) {
+        toast.error("Agendamento cancelado!");
+        return;
+      }
+      if (!error && data === false) {
+        throw new Error("Não foi possível cancelar este agendamento.");
+      }
+    } catch (e: any) {
+      if (e?.message === "Não foi possível cancelar este agendamento.") throw e;
+      console.warn("RPC cancel_client_appointment indisponível, usando fallback:", e);
+    }
+  }
+
+  await updateAppointmentStatus(id, "cancelled");
+};
+
 export const addAppointment = async (
   appointment: Omit<Appointment, "id" | "createdAt" | "status">
 ): Promise<Appointment> => {
-  // Check if client already has a pending/active booking at the same date and time
-  const appointments = await getAppointments();
-  const duplicate = appointments.find(
-    (a) =>
-      a.clientPhone === appointment.clientPhone &&
-      a.date === appointment.date &&
-      a.time === appointment.time &&
-      a.status === "pending"
-  );
+  const [services, occupiedSlots, clientApts] = await Promise.all([
+    getServices(),
+    getPublicOccupiedSlots(appointment.date),
+    getClientAppointments(appointment.clientPhone),
+  ]);
 
-  if (duplicate) {
-    throw new Error("Você já possui um agendamento pendente neste mesmo dia e horário!");
+  const requestedDuration = getAppointmentDurationMinutes(appointment, services);
+
+  // 1. Valida conflito de intervalo real na agenda do especialista escolhido
+  if (!isSlotAvailable(appointment.time, requestedDuration, appointment.barberId, appointment.date, occupiedSlots)) {
+    throw new Error("Este horário conflita com outro agendamento já existente para este especialista! Escolha outro horário.");
+  }
+
+  // 2. Valida conflito de duplo agendamento do mesmo cliente (com qualquer especialista)
+  const clientConflict = findClientConflict(
+    appointment.clientPhone,
+    appointment.date,
+    appointment.time,
+    requestedDuration,
+    clientApts,
+    services
+  );
+  if (clientConflict) {
+    throw new Error(
+      `Você já possui um agendamento às ${clientConflict.time} com ${clientConflict.barberName} neste horário! Escolha outro horário.`
+    );
   }
 
   // Register client
@@ -879,11 +1190,19 @@ export const addAppointment = async (
         created_at: newApt.createdAt,
         tenant_id: tenantId,
       });
-      if (error) throw error;
-      toast.success("Agendamento efetuado no Supabase!");
+      if (error) {
+        if (error.code === "P0001") {
+          throw new Error(error.message || "Horário indisponível para agendamento.");
+        }
+        throw error;
+      }
+      toast.success("Agendamento efetuado com sucesso!");
       triggerWhatsAppNotification(newApt);
       return newApt;
-    } catch (e) {
+    } catch (e: any) {
+      if (e instanceof Error && (e.message.includes("horário") || e.message.includes("agendamento"))) {
+        throw e;
+      }
       console.warn("Erro ao adicionar agendamento no Supabase, salvando localmente:", e);
     }
   }
@@ -1078,12 +1397,23 @@ export const deleteClientAppointments = async (clientPhone: string): Promise<voi
 
   if (isSupabaseConfigured) {
     try {
-      // Deleta agendamentos do cliente no Supabase (suportando variações de telefone e tenant_id)
+      const { error: rpcError } = await supabase.rpc("delete_client_appointments_by_phone", {
+        target_tenant_id: tenantId,
+        target_phone: cleanPhone,
+      });
+
+      if (!rpcError) {
+        toast.success("Histórico de agendamentos limpo!");
+        return;
+      }
+
+      // Fallback automático enquanto o SQL das RPCs não for aplicado
       const { error } = await supabase
         .from("appointments")
         .delete()
         .or(`tenant_id.eq.${tenantId},tenant_id.eq.${rawShortTenant}`)
-        .or(`client_phone.eq.${cleanPhone},client_phone.eq.${shortPhone},client_phone.eq.${fullPhone}`);
+        .or(`client_phone.eq.${cleanPhone},client_phone.eq.${shortPhone},client_phone.eq.${fullPhone}`)
+        .neq("status", "completed");
 
       if (error) throw error;
       toast.success("Histórico de agendamentos limpo!");
@@ -1100,6 +1430,7 @@ export const deleteClientAppointments = async (clientPhone: string): Promise<voi
     try {
       const appointments = JSON.parse(appointmentsStr) as Appointment[];
       const filtered = appointments.filter((a) => {
+        if (a.status === "completed") return true;
         const aPhone = a.clientPhone.replace(/\D/g, "");
         return aPhone !== cleanPhone && aPhone !== shortPhone && aPhone !== fullPhone;
       });
@@ -1435,6 +1766,105 @@ export const getDashboardStats = async (
   };
 };
 
+export const calculateBarberMonthlyPerformance = (
+  appointments: Appointment[],
+  barbers: Barber[],
+  year: number,
+  monthIndex: number // 0 = Jan, 11 = Dez
+): BarberMonthlyPerformanceSummary => {
+  const fullMonthNames = [
+    "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
+    "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro",
+  ];
+  const shortMonthNames = [
+    "Jan", "Fev", "Mar", "Abr", "Mai", "Jun",
+    "Jul", "Ago", "Set", "Out", "Nov", "Dez",
+  ];
+
+  // Fechamento exato do mês calendário real (28/29 em fev bissexto, 30 ou 31 nos demais)
+  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+  const mm = String(monthIndex + 1).padStart(2, "0");
+  const ddLast = String(lastDay).padStart(2, "0");
+  const startIso = `${year}-${mm}-01`;
+  const endIso = `${year}-${mm}-${ddLast}`;
+
+  const barberMap = new Map<string, BarberMonthlyPerformanceItem>();
+  const barberById = new Map<string, Barber>();
+  const barberByName = new Map<string, Barber>();
+
+  barbers.forEach((b) => {
+    const rate =
+      b.commissionRate !== undefined && !isNaN(Number(b.commissionRate))
+        ? Math.min(100, Math.max(0, Number(b.commissionRate)))
+        : 100;
+    barberById.set(b.id, b);
+    barberByName.set(b.name.toLowerCase(), b);
+    barberMap.set(b.id, {
+      barberId: b.id,
+      name: b.name,
+      bruto: 0,
+      liquido: 0,
+      clinica: 0,
+      commissionRate: rate,
+      atendimentos: 0,
+    });
+  });
+
+  appointments.forEach((apt) => {
+    if (apt.status !== "completed") return;
+    if (!apt.date || apt.date < startIso || apt.date > endIso) return;
+
+    const matched =
+      barberById.get(apt.barberId) ||
+      barberByName.get((apt.barberName || "").toLowerCase());
+    const key = matched ? matched.id : `removed_${apt.barberId || apt.barberName}`;
+
+    if (!barberMap.has(key)) {
+      barberMap.set(key, {
+        barberId: key,
+        name: apt.barberName || "Especialista",
+        bruto: 0,
+        liquido: 0,
+        clinica: 0,
+        commissionRate: 100,
+        atendimentos: 0,
+      });
+    }
+
+    const entry = barberMap.get(key)!;
+    const price = Number(apt.price) || 0;
+    entry.bruto = Number((entry.bruto + price).toFixed(2));
+    entry.atendimentos += 1;
+  });
+
+  let totalBruto = 0;
+  let totalLiquido = 0;
+  let totalClinica = 0;
+
+  const items = Array.from(barberMap.values()).map((entry) => {
+    const bruto = Number(entry.bruto.toFixed(2));
+    const liquido = Number((bruto * (entry.commissionRate / 100)).toFixed(2));
+    const clinica = Number((bruto - liquido).toFixed(2));
+    totalBruto += bruto;
+    totalLiquido += liquido;
+    totalClinica += clinica;
+    return { ...entry, bruto, liquido, clinica };
+  });
+
+  return {
+    year,
+    monthIndex,
+    monthLabel: `${fullMonthNames[monthIndex]}/${year}`,
+    shortMonthLabel: `${shortMonthNames[monthIndex]}/${year}`,
+    startDateLabel: `01/${mm}`,
+    endDateLabel: `${ddLast}/${mm}/${year}`,
+    items,
+    totalBruto: Number(totalBruto.toFixed(2)),
+    totalLiquido: Number(totalLiquido.toFixed(2)),
+    totalClinica: Number(totalClinica.toFixed(2)),
+  };
+};
+
 // --- BARBER SHOP PROFILE ---
 export const getBarberShopProfile = async (tenantId: string): Promise<BarberShopProfile | null> => {
   const targetTenantId = (!tenantId || tenantId === "default") ? getCurrentTenantId() : tenantId;
@@ -1444,16 +1874,30 @@ export const getBarberShopProfile = async (tenantId: string): Promise<BarberShop
       if (targetTenantId.includes("@")) {
         query = query.eq("tenant_id", targetTenantId);
       } else {
-        query = query.or(`tenant_id.eq.${targetTenantId},tenant_id.like.${targetTenantId}@%`);
+        const lowerTid = targetTenantId.toLowerCase();
+        query = query.or(`tenant_id.eq.${targetTenantId},tenant_id.like.${targetTenantId}@%,slug.eq.${lowerTid}`);
       }
-      const { data, error } = await query.maybeSingle();
-      
+      let { data, error } = await query.maybeSingle();
+
+      if (error && (error.code === "42703" || error.message?.includes("slug"))) {
+        let fallbackQuery = supabase.from("barber_shops").select("*");
+        if (targetTenantId.includes("@")) {
+          fallbackQuery = fallbackQuery.eq("tenant_id", targetTenantId);
+        } else {
+          fallbackQuery = fallbackQuery.or(`tenant_id.eq.${targetTenantId},tenant_id.like.${targetTenantId}@%`);
+        }
+        const fallbackRes = await fallbackQuery.maybeSingle();
+        data = fallbackRes.data;
+        error = fallbackRes.error;
+      }
+
       if (error) throw error;
-      
+
       if (data) {
         const prof: BarberShopProfile = {
           tenantId: data.tenant_id,
           name: data.name,
+          slug: data.slug?.trim() || undefined,
           logoUrl: data.logo_url?.trim() || undefined,
           createdAt: data.created_at,
           subscriptionPlan: data.subscription_plan || "mensal",
@@ -1462,11 +1906,15 @@ export const getBarberShopProfile = async (tenantId: string): Promise<BarberShop
         };
         if (!isServer) {
           window.localStorage.setItem(`mbg_canonical_tenant_${targetTenantId}`, data.tenant_id);
+          if (prof.slug) {
+            window.localStorage.setItem(`mbg_canonical_tenant_${prof.slug}`, data.tenant_id);
+          }
           if (window.location.pathname.includes("/client")) {
             window.localStorage.setItem("mbg_client_tenant", data.tenant_id);
           }
           const configKey = `mbg_tenant_config_${targetTenantId}`;
-          const currentConfigStr = window.localStorage.getItem(configKey);
+          const canonicalConfigKey = `mbg_tenant_config_${data.tenant_id}`;
+          const currentConfigStr = window.localStorage.getItem(configKey) || window.localStorage.getItem(canonicalConfigKey);
           let isRecreated = false;
           if (currentConfigStr) {
             try {
@@ -1502,6 +1950,10 @@ export const getBarberShopProfile = async (tenantId: string): Promise<BarberShop
           }
 
           window.localStorage.setItem(`mbg_profile_${targetTenantId}`, JSON.stringify(prof));
+          window.localStorage.setItem(`mbg_profile_${data.tenant_id}`, JSON.stringify(prof));
+          if (prof.slug) {
+            window.localStorage.setItem(`mbg_profile_${prof.slug}`, JSON.stringify(prof));
+          }
           
           const updatedConfig: TenantConfig = {
             registeredAt: data.created_at || new Date().toISOString(),
@@ -1510,6 +1962,7 @@ export const getBarberShopProfile = async (tenantId: string): Promise<BarberShop
             subscriptionExpiresAt: data.subscription_expires_at || undefined,
           };
           window.localStorage.setItem(configKey, JSON.stringify(updatedConfig));
+          window.localStorage.setItem(canonicalConfigKey, JSON.stringify(updatedConfig));
         }
         return prof;
       } else {
@@ -1555,7 +2008,9 @@ export const getClinicPngMirror = async (profile: BarberShopProfile | null): Pro
   if (profile.logoUrl?.includes(".supabase.co/storage")) {
     try {
       const u = new URL(profile.logoUrl);
-      return `https://images.weserv.nl/?url=ssl:${u.host}${u.pathname}&w=512&output=png`;
+      const logoVer = u.searchParams.get("v");
+      const verSuffix = logoVer ? `&v=${encodeURIComponent(logoVer)}` : "";
+      return `https://images.weserv.nl/?url=ssl:${u.host}${u.pathname}&w=512&output=png${verSuffix}`;
     } catch (e) {
       return null;
     }
@@ -1571,27 +2026,42 @@ export const getClinicPngMirror = async (profile: BarberShopProfile | null): Pro
 export const updateBarberShopProfile = async (profile: BarberShopProfile): Promise<void> => {
   const targetTenantId = (!profile.tenantId || profile.tenantId === "default") ? getCurrentTenantId() : profile.tenantId;
   const cleanLogoUrl = profile.logoUrl?.trim() || undefined;
+  const cleanSlug = profile.slug ? sanitizeSlug(profile.slug) : undefined;
 
   const cleanProfile: BarberShopProfile = {
     ...profile,
     tenantId: targetTenantId,
     name: profile.name.trim(),
+    slug: cleanSlug || undefined,
     logoUrl: cleanLogoUrl,
   };
 
   if (isSupabaseConfigured) {
     try {
-      const { error } = await supabase
-        .from("barber_shops")
-        .upsert({
-          tenant_id: targetTenantId,
-          name: cleanProfile.name,
-          logo_url: cleanLogoUrl || null,
-        });
+      const payload: Record<string, any> = {
+        tenant_id: targetTenantId,
+        name: cleanProfile.name,
+        logo_url: cleanLogoUrl || null,
+        slug: cleanSlug || null,
+      };
+      let { error } = await supabase.from("barber_shops").upsert(payload);
 
-      if (error) throw error;
+      if (error && (error.code === "42703" || error.message?.includes("slug"))) {
+        delete payload.slug;
+        const retry = await supabase.from("barber_shops").upsert(payload);
+        error = retry.error;
+      }
+
+      if (error) {
+        if (error.code === "23505" && (error.message?.includes("slug") || error.details?.includes("slug"))) {
+          toast.error("Este link amigável já está em uso por outra clínica. Escolha outro nome.");
+          throw error;
+        }
+        throw error;
+      }
       toast.success("Perfil da clínica atualizado no servidor!");
-    } catch (e) {
+    } catch (e: any) {
+      if (e?.code === "23505") throw e;
       console.error("Erro ao salvar perfil no Supabase:", e);
       toast.error("Erro ao salvar no servidor, atualizando localmente...");
     }
@@ -1600,6 +2070,9 @@ export const updateBarberShopProfile = async (profile: BarberShopProfile): Promi
   // Sempre salva localmente como fallback/sincronização
   if (!isServer) {
     window.localStorage.setItem(`mbg_profile_${targetTenantId}`, JSON.stringify(cleanProfile));
+    if (cleanSlug) {
+      window.localStorage.setItem(`mbg_profile_${cleanSlug}`, JSON.stringify(cleanProfile));
+    }
     toast.success("Perfil da clínica atualizado com sucesso!");
   }
 };
@@ -1642,6 +2115,46 @@ export const uploadLogoToSupabase = async (dataUrl: string, tenantId: string): P
   }
 };
 
+export const uploadBarberAvatarToSupabase = async (
+  dataUrl: string,
+  tenantId: string,
+  barberId: string
+): Promise<string | null> => {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    const isPng = blob.type === "image/png";
+    const fileExt = isPng ? "png" : "webp";
+    const safeTenant = tenantId.replace(/[^a-zA-Z0-9]/g, "_");
+    const safeBarber = barberId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    // Nome FIXO por especialista: trocar a foto sobrescreve a anterior (upsert: true)
+    const filePath = `avatars/avatar_${safeTenant}_${safeBarber}.${fileExt}`;
+
+    const { error } = await supabase.storage
+      .from("clinic-logos")
+      .upload(filePath, blob, {
+        contentType: isPng ? "image/png" : "image/webp",
+        upsert: true,
+      });
+
+    if (error) {
+      console.warn("Upload de foto do especialista falhou:", error);
+      return null;
+    }
+
+    const { data: publicUrlData } = supabase.storage
+      .from("clinic-logos")
+      .getPublicUrl(filePath);
+
+    if (!publicUrlData?.publicUrl) return null;
+    return `${publicUrlData.publicUrl}?v=${Date.now()}`;
+  } catch (e) {
+    console.error("Erro ao subir foto do especialista no Supabase Storage:", e);
+    return null;
+  }
+};
+
 
 // --- MASTER ADMIN ACTIONS ---
 export const getAllBarberShops = async (): Promise<BarberShopProfile[]> => {
@@ -1655,6 +2168,7 @@ export const getAllBarberShops = async (): Promise<BarberShopProfile[]> => {
       return (data || []).map((d: any) => ({
         tenantId: d.tenant_id,
         name: d.name,
+        slug: d.slug || undefined,
         logoUrl: d.logo_url || undefined,
         createdAt: d.created_at,
         subscriptionPlan: d.subscription_plan || "mensal",
@@ -1662,7 +2176,7 @@ export const getAllBarberShops = async (): Promise<BarberShopProfile[]> => {
         subscriptionExpiresAt: d.subscription_expires_at || undefined,
       }));
     } catch (e) {
-      console.error("Erro ao buscar todas as barbearias:", e);
+      console.error("Erro ao buscar todas as clínicas:", e);
       return [];
     }
   }
@@ -1686,7 +2200,7 @@ export const updateBarberShopSubscription = async (
         })
         .eq("tenant_id", tenantId);
       if (error) throw error;
-      toast.success("Assinatura da barbearia atualizada com sucesso!");
+      toast.success("Assinatura da clínica atualizada com sucesso!");
       return true;
     } catch (e) {
       console.error("Erro ao atualizar assinatura no Supabase:", e);
@@ -1704,11 +2218,11 @@ export const deleteBarberShop = async (tenantId: string): Promise<boolean> => {
         target_tenant_id: tenantId,
       });
       if (error) throw error;
-      toast.success("Barbearia e todos os dados associados foram excluídos com sucesso!");
+      toast.success("Clínica e todos os dados associados foram excluídos com sucesso!");
       return true;
     } catch (e) {
-      console.error("Erro ao excluir barbearia:", e);
-      toast.error("Erro ao excluir barbearia no servidor.");
+      console.error("Erro ao excluir clínica:", e);
+      toast.error("Erro ao excluir clínica no servidor.");
       return false;
     }
   }
