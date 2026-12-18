@@ -2023,7 +2023,7 @@ function AdminDashboard() {
                       <p className="text-xs font-black text-sky-400 mt-2">{formatPrice(svc.price)}</p>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {/* Active toggle */}
                       <button
                         onClick={() => handleToggleServiceActive(svc)}
@@ -2155,9 +2155,9 @@ function AdminDashboard() {
                       Foto do Especialista (Upload Leve - Opcional)
                     </label>
                     <div className="flex flex-col sm:flex-row items-center gap-3">
-                      <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-amber-500/50 bg-zinc-950 flex items-center justify-center shrink-0">
+                      <div className="w-16 h-16 aspect-square rounded-full overflow-hidden border-2 border-amber-500/50 bg-zinc-950 flex items-center justify-center shrink-0">
                         {barberAvatar ? (
-                          <img src={barberAvatar} alt="Preview" className="w-full h-full object-cover" />
+                          <img src={barberAvatar} alt="Preview" className="w-full h-full object-cover object-center" />
                         ) : (
                           <ImageIcon className="h-6 w-6 text-zinc-600" />
                         )}
@@ -2377,15 +2377,17 @@ function AdminDashboard() {
                 {barbers.map((barber) => (
                   <div
                     key={barber.id}
-                    className="glass-card hover:scale-[1.01] hover:glow-emerald-sm rounded-2xl p-4 flex justify-between items-center transition-all duration-300"
+                    className="glass-card hover:scale-[1.01] hover:glow-emerald-sm rounded-2xl p-4 flex justify-between items-center gap-3 transition-all duration-300"
                   >
-                    <div className="flex items-center gap-3">
-                      <img
-                        src={barber.avatar}
-                        alt={barber.name}
-                        className="w-12 h-12 rounded-full object-cover border-2 border-zinc-800 shadow"
-                      />
-                      <div>
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-12 h-12 aspect-square rounded-full overflow-hidden border-2 border-zinc-800 shadow bg-zinc-900 shrink-0">
+                        <img
+                          src={barber.avatar}
+                          alt={barber.name}
+                          className="w-full h-full object-cover object-center"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
                         <h4 className="text-xs font-black text-white uppercase tracking-wider">{barber.name}</h4>
                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                           <span className="text-[10px] text-zinc-500 font-bold">Especialista</span>
@@ -2423,7 +2425,7 @@ function AdminDashboard() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {/* Edit */}
                       <button
                         onClick={() => handleEditBarberClick(barber)}

@@ -976,11 +976,13 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
                     : "bg-zinc-900/40 text-white border-zinc-800 hover:border-zinc-700 hover:bg-zinc-900/70"
                 }`}
               >
-                <img
-                  src={barber.avatar}
-                  alt={barber.name}
-                  className="w-14 h-14 rounded-full object-cover mb-2 border-2 border-zinc-800 shadow"
-                />
+                <div className="w-14 h-14 aspect-square rounded-full overflow-hidden mb-2 border-2 border-zinc-800 shadow bg-zinc-900 shrink-0">
+                  <img
+                    src={barber.avatar}
+                    alt={barber.name}
+                    className="w-full h-full object-cover object-center"
+                  />
+                </div>
                 <span className={`text-xs font-black tracking-wider uppercase ${
                   selectedBarber?.id === barber.id ? "text-zinc-950" : "text-amber-400"
                 }`}>
