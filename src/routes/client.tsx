@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Trash2,
   X,
+  Check,
 } from "lucide-react";
 import { BarberGoLogo } from "../components/ui/logo";
 import { InstallAppButton } from "../components/InstallAppButton";
@@ -544,11 +545,26 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
   const [isClosedView, setIsClosedView] = useState(false);
   const [loading, setLoading] = useState(true);
   
-  // Selections
-  const [selectedService, setSelectedService] = useState<Service | null>(null);
+  // Selections (suporta 1 ou mais procedimentos no mesmo agendamento)
+  const [selectedServices, setSelectedServices] = useState<Service[]>([]);
   const [selectedBarber, setSelectedBarber] = useState<Barber | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>(""); // YYYY-MM-DD
   const [selectedTime, setSelectedTime] = useState<string>(""); // HH:MM
+
+  const totalDuration = selectedServices.reduce((sum, s) => sum + (Number(s.duration) || 30), 0);
+  const totalPrice = selectedServices.reduce((sum, s) => sum + (Number(s.price) || 0), 0);
+  const combinedServiceIds = selectedServices.map((s) => s.id).join(",");
+  const combinedServiceNames = selectedServices.map((s) => s.name).join(" + ");
+
+  const toggleServiceSelection = (svc: Service) => {
+    setSelectedServices((prev) => {
+      const exists = prev.some((s) => s.id === svc.id);
+      if (exists) {
+        return prev.filter((s) => s.id !== svc.id);
+      }
+      return [...prev, svc];
+    });
+  };
   
   // Date configuration
   const [days, setDays] = useState<{ label: string; dateStr: string; dayNum: string; isAvailable: boolean }[]>([]);
@@ -689,7 +705,7 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
 
   // Formata o número do WhatsApp (garante código do país e limpa caracteres)
   const getBarberWhatsAppLink = () => {
-    if (!selectedBarber || !selectedService) return "";
+    if (!selectedBarber || selectedServices.length === 0) return "";
     
     let rawPhone = selectedBarber.phone || DEFAULT_ADMIN_PHONE;
     let cleanPhone = rawPhone.replace(/\D/g, "");
@@ -702,11 +718,13 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
 
     const dateStr = new Date(selectedDate + "T12:00:00").toLocaleDateString("pt-BR");
     const shopName = shopProfile?.name ? shopProfile.name.toUpperCase() : "NOSSA CLÍNICA";
+    const procLabel = selectedServices.length > 1 ? "Procedimentos" : "Procedimento";
     const message = `Olá, ${selectedBarber.name}! Acabei de realizar um agendamento na clínica *${shopName}*:\n\n` +
       `👤 *Cliente:* ${customClientName}\n` +
       `📞 *Telefone:* ${customClientPhone}\n` +
-      `💇 *Procedimento:* ${selectedService.name}\n` +
-      `💰 *Valor:* R$ ${selectedService.price.toFixed(2)}\n` +
+      `💇 *${procLabel}:* ${combinedServiceNames}\n` +
+      `⏱️ *Duração total:* ${formatDuration(totalDuration)}\n` +
+      `💰 *Valor total:* R$ ${totalPrice.toFixed(2)}\n` +
       `📅 *Data:* ${dateStr}\n` +
       `⏰ *Horário:* ${selectedTime}\n\n` +
       `Por favor, confirme se está tudo certo! Obrigado.`;
@@ -715,7 +733,7 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
   };
 
   const handleFinishBooking = async () => {
-    if (!selectedService || !selectedBarber || !selectedDate || !selectedTime) return;
+    if (selectedServices.length === 0 || !selectedBarber || !selectedDate || !selectedTime) return;
 
     if (!customClientName.trim() || customClientPhone.replace(/\D/g, "").length < 10) {
       toast.error("Por favor, preencha o nome e um telefone válido.");
@@ -729,9 +747,9 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
         clientId: `c_${cleanPhone}`,
         clientName: customClientName,
         clientPhone: cleanPhone,
-        serviceId: selectedService.id,
-        serviceName: selectedService.name,
-        price: selectedService.price,
+        serviceId: combinedServiceIds,
+        serviceName: combinedServiceNames,
+        price: totalPrice,
         barberId: selectedBarber.id,
         barberName: selectedBarber.name,
         date: selectedDate,
@@ -755,7 +773,7 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
   };
 
   const handleReset = () => {
-    setSelectedService(null);
+    setSelectedServices([]);
     setSelectedBarber(null);
     setSelectedDate("");
     setSelectedTime("");
@@ -837,42 +855,90 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
     <div className="bg-zinc-950 py-2">
       {renderStepsHeader()}
 
-      {/* STEP 1: SERVICE SELECTION */}
+      {/* STEP 1: SERVICE SELECTION (múltiplos procedimentos) */}
       {step === "service" && (
         <div className="animate-in fade-in slide-in-from-right-4 duration-300">
-          <h2 className="text-sm font-bold text-zinc-300 mb-3 px-1 uppercase tracking-wider">Serviços</h2>
-          <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
-            {services.map((svc) => (
-              <button
-                key={svc.id}
-                onClick={() => {
-                  setSelectedService(svc);
-                  setStep("barber");
-                }}
-                className="w-full flex items-center justify-between bg-zinc-900/40 hover:bg-zinc-900/70 border border-zinc-800/60 hover:border-amber-500/30 rounded-2xl p-4 text-left transition-all group active:scale-[0.99] hover:scale-[1.01] hover:shadow-lg hover:shadow-amber-500/5"
-              >
-                <div className="flex items-center gap-3">
-                  <ShopCircleLogo profile={shopProfile} />
-                  <div>
-                    <h3 className="text-sm font-bold text-white group-hover:text-amber-400 transition-colors leading-tight">
-                      {svc.name}
-                    </h3>
-                    <div className="flex items-center gap-1 text-[11px] text-zinc-500 mt-1">
-                      <Clock className="h-3.5 w-3.5" />
-                      <span>{formatDuration(svc.duration)}</span>
+          <div className="flex items-center justify-between mb-1 px-1">
+            <h2 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Procedimentos</h2>
+            {selectedServices.length > 0 && (
+              <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[10px] font-black text-amber-400">
+                {selectedServices.length} selecionado{selectedServices.length > 1 ? "s" : ""}
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-zinc-500 px-1 mb-3">
+            Você pode marcar 1 ou mais procedimentos para o mesmo horário.
+          </p>
+          <div className="space-y-2 max-h-[54vh] overflow-y-auto pr-1">
+            {services.map((svc) => {
+              const isSelected = selectedServices.some((s) => s.id === svc.id);
+              return (
+                <button
+                  key={svc.id}
+                  type="button"
+                  onClick={() => toggleServiceSelection(svc)}
+                  className={`w-full flex items-center justify-between rounded-2xl p-4 text-left transition-all group active:scale-[0.99] cursor-pointer border ${
+                    isSelected
+                      ? "bg-amber-500/10 border-amber-400 shadow-lg shadow-amber-500/10"
+                      : "bg-zinc-900/40 hover:bg-zinc-900/70 border-zinc-800/60 hover:border-amber-500/30 hover:scale-[1.01]"
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ShopCircleLogo profile={shopProfile} />
+                    <div className="min-w-0">
+                      <h3 className={`text-sm font-bold transition-colors leading-tight ${
+                        isSelected ? "text-amber-400" : "text-white group-hover:text-amber-400"
+                      }`}>
+                        {svc.name}
+                      </h3>
+                      <div className="flex items-center gap-1 text-[11px] text-zinc-500 mt-1">
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>{formatDuration(svc.duration)}</span>
+                      </div>
+                      <p className="text-[12px] font-extrabold text-sky-400 mt-1">
+                        {formatPrice(svc.price)}
+                      </p>
                     </div>
-                    <p className="text-[12px] font-extrabold text-sky-400 mt-1">
-                      {formatPrice(svc.price)}
-                    </p>
                   </div>
-                </div>
-                <ChevronRight className="h-5 w-5 text-zinc-600 group-hover:text-amber-400 transition-colors" />
-              </button>
-            ))}
+                  <div
+                    className={`h-6 w-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-all ${
+                      isSelected
+                        ? "bg-amber-500 border-amber-400 text-zinc-950"
+                        : "border-zinc-700 bg-zinc-950 text-transparent"
+                    }`}
+                  >
+                    <Check className="h-3.5 w-3.5 stroke-[3]" />
+                  </div>
+                </button>
+              );
+            })}
             {services.length === 0 && (
               <p className="text-center text-xs text-zinc-600 py-8">Nenhum serviço cadastrado.</p>
             )}
           </div>
+
+          {selectedServices.length > 0 && (
+            <div className="mt-4 rounded-2xl bg-zinc-900/90 border border-amber-500/30 p-3.5 space-y-3 shadow-xl">
+              <div className="flex items-center justify-between text-xs">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
+                    {selectedServices.length} procedimento{selectedServices.length > 1 ? "s" : ""} • {formatDuration(totalDuration)}
+                  </span>
+                  <span className="text-sm font-black text-sky-400">{formatPrice(totalPrice)}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedTime("");
+                    setStep("barber");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 px-5 py-3 text-xs font-black transition-all shadow-lg shadow-amber-500/15 active:scale-95 cursor-pointer"
+                >
+                  Continuar <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -881,13 +947,17 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
         <div className="animate-in fade-in slide-in-from-right-4 duration-300">
           <h2 className="text-sm font-bold text-zinc-300 mb-3 uppercase tracking-wider">Escolha o Especialista</h2>
           
-          {selectedService && (
+          {selectedServices.length > 0 && (
             <div className="mb-4 bg-zinc-900/30 border border-zinc-800/40 rounded-xl p-3 flex items-center gap-3">
               <ShopCircleLogo profile={shopProfile} />
-              <div>
-                <p className="text-[9px] uppercase tracking-wider text-amber-400 font-extrabold">Procedimento Selecionado</p>
-                <p className="text-xs font-bold text-white">{selectedService.name}</p>
-                <p className="text-xs text-sky-400 font-bold">{formatPrice(selectedService.price)}</p>
+              <div className="min-w-0">
+                <p className="text-[9px] uppercase tracking-wider text-amber-400 font-extrabold">
+                  {selectedServices.length > 1 ? `${selectedServices.length} Procedimentos Selecionados` : "Procedimento Selecionado"}
+                </p>
+                <p className="text-xs font-bold text-white leading-snug">{combinedServiceNames}</p>
+                <p className="text-xs text-sky-400 font-bold mt-0.5">
+                  {formatPrice(totalPrice)} <span className="text-zinc-500 font-semibold">• {formatDuration(totalDuration)}</span>
+                </p>
               </div>
             </div>
           )}
@@ -933,21 +1003,21 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
       )}
 
       {/* STEP 3: DATE & TIME */}
-      {step === "datetime" && selectedService && selectedBarber && (
+      {step === "datetime" && selectedServices.length > 0 && selectedBarber && (
         <div className="animate-in fade-in slide-in-from-right-4 duration-300">
           {/* Chosen Item Summary Card */}
           <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-3 flex items-center justify-between mb-4">
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <ShopCircleLogo profile={shopProfile} />
-              <div>
-                <h3 className="text-xs font-bold text-white">{selectedService.name}</h3>
+              <div className="min-w-0">
+                <h3 className="text-xs font-bold text-white leading-snug">{combinedServiceNames}</h3>
                 <div className="flex items-center gap-1.5 text-[10px] text-zinc-500 mt-0.5">
-                  <Clock className="h-3 w-3" />
-                  <span>{formatDuration(selectedService.duration)}</span>
+                  <Clock className="h-3 w-3 shrink-0" />
+                  <span>{formatDuration(totalDuration)}</span>
                   <span>•</span>
-                  <span>com {selectedBarber.name}</span>
+                  <span className="truncate">com {selectedBarber.name}</span>
                 </div>
-                <p className="text-xs font-extrabold text-sky-400 mt-0.5">{formatPrice(selectedService.price)}</p>
+                <p className="text-xs font-extrabold text-sky-400 mt-0.5">{formatPrice(totalPrice)}</p>
               </div>
             </div>
           </div>
@@ -1043,7 +1113,7 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
                 return activeSlots.map((time) => {
                   const barberAvailable = isSlotAvailable(
                     time,
-                    selectedService.duration,
+                    totalDuration,
                     selectedBarber.id,
                     selectedDate,
                     occupiedSlots
@@ -1052,7 +1122,7 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
                     customClientPhone || clientPhone,
                     selectedDate,
                     time,
-                    selectedService.duration,
+                    totalDuration,
                     clientAppointments,
                     services
                   );
@@ -1122,17 +1192,19 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
       )}
 
       {/* STEP 4: FINAL CONFIRMATION */}
-      {step === "confirm" && selectedService && selectedBarber && (
+      {step === "confirm" && selectedServices.length > 0 && selectedBarber && (
         <div className="space-y-4 animate-in fade-in slide-in-from-right-4 duration-300">
           <h2 className="text-sm font-bold text-zinc-300 uppercase tracking-wider">Confirme seu Agendamento</h2>
           
           <div className="bg-zinc-900/40 border border-zinc-800/60 rounded-2xl p-5 space-y-4 shadow-xl shadow-black/20">
             <div className="flex items-center gap-3 pb-3 border-b border-zinc-800">
               <ShopCircleLogo profile={shopProfile} />
-              <div>
-                <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Procedimento</p>
-                <h3 className="text-sm font-bold text-white">{selectedService.name}</h3>
-                <p className="text-[11px] text-sky-400 font-bold">{formatPrice(selectedService.price)}</p>
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
+                  {selectedServices.length > 1 ? "Procedimentos" : "Procedimento"}
+                </p>
+                <h3 className="text-sm font-bold text-white leading-snug">{combinedServiceNames}</h3>
+                <p className="text-[11px] text-sky-400 font-bold">{formatPrice(totalPrice)}</p>
               </div>
             </div>
 
@@ -1142,8 +1214,8 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
                 <p className="font-bold text-white mt-0.5">{selectedBarber.name}</p>
               </div>
               <div>
-                <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Duração</p>
-                <p className="font-bold text-amber-400 mt-0.5">{formatDuration(selectedService.duration)}</p>
+                <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Duração Total</p>
+                <p className="font-bold text-amber-400 mt-0.5">{formatDuration(totalDuration)}</p>
               </div>
               <div>
                 <p className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">Data</p>
@@ -1195,7 +1267,7 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
       )}
 
       {/* STEP 5: SUCCESS RECEIPT */}
-      {step === "success" && selectedService && selectedBarber && (
+      {step === "success" && selectedServices.length > 0 && selectedBarber && (
         isClosedView ? (
           <div className="text-center py-10 px-4 animate-in fade-in zoom-in-95 duration-300">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-400 ring-2 ring-emerald-500/20 mb-5">
@@ -1272,12 +1344,14 @@ function BookingFlow({ clientPhone, clientName, shopProfile, onSessionUpdate, on
                 <span className="text-amber-400 font-extrabold uppercase text-right">{shopProfile?.name || "DoctorCorpo GO"}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-white font-black tracking-wider uppercase shrink-0">PROCEDIMENTO:</span>
-                <span className="text-amber-400 font-extrabold uppercase text-right">{selectedService.name}</span>
+                <span className="text-white font-black tracking-wider uppercase shrink-0">
+                  {selectedServices.length > 1 ? "PROCEDIMENTOS:" : "PROCEDIMENTO:"}
+                </span>
+                <span className="text-amber-400 font-extrabold uppercase text-right">{combinedServiceNames}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-white font-black tracking-wider uppercase shrink-0">VALOR:</span>
-                <span className="text-amber-400 font-extrabold uppercase text-right">{formatPrice(selectedService.price)}</span>
+                <span className="text-white font-black tracking-wider uppercase shrink-0">VALOR TOTAL:</span>
+                <span className="text-amber-400 font-extrabold uppercase text-right">{formatPrice(totalPrice)}</span>
               </div>
               <div className="flex justify-between items-center gap-4">
                 <span className="text-white font-black tracking-wider uppercase shrink-0">PROFISSIONAL:</span>

@@ -231,7 +231,7 @@ function AdminDashboard() {
   const [manualSelectedClientId, setManualSelectedClientId] = useState("");
   const [manualClientName, setManualClientName] = useState("");
   const [manualClientPhone, setManualClientPhone] = useState("");
-  const [manualServiceId, setManualServiceId] = useState("");
+  const [manualServiceIds, setManualServiceIds] = useState<string[]>([]);
   const [manualBarberId, setManualBarberId] = useState("");
   const [manualDate, setManualDate] = useState("");
   const [manualTime, setManualTime] = useState("");
@@ -607,12 +607,16 @@ function AdminDashboard() {
       toast.error("Preencha o nome e um WhatsApp válido com DDD.");
       return;
     }
-    const chosenService = services.find((s) => s.id === manualServiceId);
+    const chosenServices = services.filter((s) => manualServiceIds.includes(s.id));
     const chosenBarber = barbers.find((b) => b.id === manualBarberId);
-    if (!chosenService || !chosenBarber || !manualDate || !manualTime) {
-      toast.error("Selecione procedimento, especialista, data e horário.");
+    if (chosenServices.length === 0 || !chosenBarber || !manualDate || !manualTime) {
+      toast.error("Selecione ao menos um procedimento, especialista, data e horário.");
       return;
     }
+
+    const totalPrice = chosenServices.reduce((sum, s) => sum + (Number(s.price) || 0), 0);
+    const combinedIds = chosenServices.map((s) => s.id).join(",");
+    const combinedNames = chosenServices.map((s) => s.name).join(" + ");
 
     setSavingManualApt(true);
     try {
@@ -620,9 +624,9 @@ function AdminDashboard() {
         clientId: manualSelectedClientId || `c_${cleanPhone}`,
         clientName: manualClientName.trim(),
         clientPhone: cleanPhone,
-        serviceId: chosenService.id,
-        serviceName: chosenService.name,
-        price: chosenService.price,
+        serviceId: combinedIds,
+        serviceName: combinedNames,
+        price: totalPrice,
         barberId: chosenBarber.id,
         barberName: chosenBarber.name,
         date: manualDate,
@@ -632,6 +636,7 @@ function AdminDashboard() {
       setManualSelectedClientId("");
       setManualClientName("");
       setManualClientPhone("");
+      setManualServiceIds([]);
       setManualTime("");
       setShowManualAptForm(false);
       await loadAllData();
@@ -1333,7 +1338,8 @@ function AdminDashboard() {
                         setManualSelectedClientId("");
                         setManualClientName("");
                         setManualClientPhone("");
-                        setManualServiceId(services.find((s) => s.isActive !== false)?.id || "");
+                        const firstActive = services.find((s) => s.isActive !== false)?.id;
+                        setManualServiceIds(firstActive ? [firstActive] : []);
                         setManualBarberId(barbers[0]?.id || "");
                         setManualDate(todayStr || getLocalTodayStr());
                         setManualTime("");
@@ -1369,9 +1375,13 @@ function AdminDashboard() {
 
               {/* Manual Appointment (Encaixe) Form */}
               {showManualAptForm && (() => {
-                const chosenService = services.find((s) => s.id === manualServiceId);
+                const chosenServices = services.filter((s) => manualServiceIds.includes(s.id));
                 const chosenBarber = barbers.find((b) => b.id === manualBarberId);
-                const requestedDuration = chosenService?.duration || 30;
+                const requestedDuration =
+                  chosenServices.length > 0
+                    ? chosenServices.reduce((sum, s) => sum + (Number(s.duration) || 30), 0)
+                    : 30;
+                const manualTotalPrice = chosenServices.reduce((sum, s) => sum + (Number(s.price) || 0), 0);
                 const barberHours =
                   chosenBarber?.workHours && chosenBarber.workHours.length > 0
                     ? chosenBarber.workHours
@@ -1467,31 +1477,48 @@ function AdminDashboard() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-                      <div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
                         <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
-                          Procedimento
+                          Procedimentos (selecione 1 ou mais)
                         </label>
-                        <select
-                          required
-                          value={manualServiceId}
-                          onChange={(e) => {
-                            setManualServiceId(e.target.value);
-                            setManualTime("");
-                          }}
-                          className="w-full rounded-xl bg-zinc-950 mt-1.5 px-3 py-3 text-xs text-white ring-2 ring-amber-500/50 focus:ring-amber-400 focus:outline-none"
-                        >
-                          <option value="">Selecione...</option>
-                          {services
-                            .filter((s) => s.isActive !== false)
-                            .map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name} ({formatDuration(s.duration)} • {formatPrice(s.price)})
-                              </option>
-                            ))}
-                        </select>
+                        {chosenServices.length > 0 && (
+                          <span className="text-[10px] font-bold text-sky-400">
+                            Total: {formatPrice(manualTotalPrice)} • {formatDuration(requestedDuration)}
+                          </span>
+                        )}
                       </div>
+                      <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-2 rounded-xl bg-zinc-950 ring-2 ring-amber-500/30">
+                        {services
+                          .filter((s) => s.isActive !== false)
+                          .map((s) => {
+                            const selected = manualServiceIds.includes(s.id);
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onClick={() => {
+                                  setManualServiceIds((prev) =>
+                                    prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
+                                  );
+                                  setManualTime("");
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold border transition-all cursor-pointer ${
+                                  selected
+                                    ? "bg-amber-500 text-zinc-950 border-amber-400 shadow-sm"
+                                    : "bg-zinc-900 text-zinc-300 border-zinc-800 hover:border-amber-500/40"
+                                }`}
+                              >
+                                {selected && <Check className="h-3 w-3 stroke-[3]" />}
+                                <span>{s.name}</span>
+                                <span className="opacity-75 text-[10px]">({formatDuration(s.duration)})</span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
 
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                       <div>
                         <label className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
                           Especialista

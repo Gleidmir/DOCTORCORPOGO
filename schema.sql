@@ -331,15 +331,17 @@ BEGIN
     a.barber_id,
     a.date,
     a."time",
-    COALESCE(
-      (
-        SELECT s.duration
-        FROM public.services s
-        WHERE s.tenant_id = a.tenant_id
-          AND (s.id = a.service_id OR s.name = a.service_name)
-        LIMIT 1
-      ),
-      30
+    GREATEST(
+      15,
+      COALESCE(
+        (
+          SELECT SUM(s.duration)::INTEGER
+          FROM public.services s
+          WHERE s.tenant_id = a.tenant_id
+            AND (s.id = ANY(string_to_array(a.service_id, ',')) OR s.name = a.service_name)
+        ),
+        30
+      )
     ) AS duration
   FROM public.appointments a
   WHERE a.tenant_id = target_tenant_id
